@@ -19,7 +19,7 @@ from mcprouter.discovery.registry import (
     delete_server,
     register_server,
 )
-from mcprouter.discovery.sync import DiscoveryService, SyncReport, apply_listing
+from mcprouter.discovery.sync import DiscoveryService, SyncReport, TestResult, apply_listing
 
 __all__ = [
     "DiscoveryService",
@@ -36,6 +36,7 @@ __all__ = [
     "ServerRegistration",
     "SyncLoop",
     "SyncReport",
+    "TestResult",
     "apply_listing",
     "delete_server",
     "import_config",

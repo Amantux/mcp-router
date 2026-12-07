@@ -70,6 +70,21 @@ export interface MCPServer {
   lastDiscoveredAt?: string | null;
   // CONTRACT: the server list carries a tool count verified: meta.test.ts › servers.toolCount
   toolCount?: number;
+  // Last discovery failure (curated kind/message from the connector, cleared by
+  // the next good sync); null on healthy servers and before any recorded failure.
+  // CONTRACT: rows carry the last-error reason verified: meta.test.ts › servers.lastError
+  lastErrorKind?: string | null;
+  lastErrorAt?: string | null;
+  lastErrorMessage?: string | null;
+}
+
+// CONTRACT: POST /servers/{id}/test verdict {ok, kind, message, latencyMs, toolCount} verified: client.test.ts › posts the test route and returns the verdict
+export interface ServerTestResult {
+  ok: boolean;
+  kind: string | null;
+  message: string | null;
+  latencyMs: number;
+  toolCount: number;
 }
 
 /** POST /servers (ServerIn, extra keys refused): http/sse → endpoint; stdio → command [cmd, ...args]. */

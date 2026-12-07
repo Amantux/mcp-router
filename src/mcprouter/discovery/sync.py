@@ -95,6 +95,18 @@ class SyncReport:
         )
 
 
+@dataclass(frozen=True)
+class TestResult:
+    """The verdict of one admin ``/test`` connect attempt. ``kind``/``message``
+    are the curated ConnectorError fields (API-safe); ``None`` on success."""
+
+    ok: bool
+    kind: str | None
+    message: str | None
+    latency_ms: float
+    tool_count: int
+
+
 def snapshot(d: ToolDescriptor, shash: str) -> dict[str, Any]:
     return {
         "name": d.name,
@@ -329,6 +341,16 @@ class DiscoveryService:
             bump_catalog()  # routing eligibility changed; after commit (route cache)
         return status
 
+    def _record_failure(self, server_id: str, kind: str, message: str) -> None:
+        """Persist the last curated connector failure (no history; row may be gone)."""
+        with self._sf() as s, s.begin():
+            server = s.get(MCPServerRecord, server_id, with_for_update=True)
+            if server is None:
+                return
+            server.last_error_kind = kind
+            server.last_error_message = message
+            server.last_error_at = utcnow()
+
     async def _fetch(
         self, server: MCPServerRecord, target: ServerTarget
     ) -> tuple[ServerInfo, list[ToolDescriptor], float]:
@@ -368,10 +390,14 @@ class DiscoveryService:
                 server, target = await anyio.to_thread.run_sync(self._load, server_id)
                 info, tools, latency = await self._fetch(server, target)
             except ConnectorError as exc:
+                kind, message = exc.kind, exc.message
                 await anyio.to_thread.run_sync(
                     lambda: self._set_status(server_id, ok=False, latency_ms=0.0)
                 )
-                log.info("discovery failed for server id %s: %s", scrub(server_id), exc.kind)
+                await anyio.to_thread.run_sync(
+                    lambda: self._record_failure(server_id, kind, message)
+                )
+                log.info("discovery failed for server id %s: %s", scrub(server_id), kind)
                 raise
 
             def _apply() -> SyncReport:
@@ -382,6 +408,9 @@ class DiscoveryService:
                     was_offline = srv.status == "offline"
                     srv.status = self.health.success(server_id, srv.status, latency)
                     srv.last_health_at = srv.last_discovered_at
+                    srv.last_error_kind = None
+                    srv.last_error_message = None
+                    srv.last_error_at = None
                     crossed = was_offline != (srv.status == "offline")
                 report.latency_ms = latency
                 if report.changed or crossed:
@@ -414,6 +443,41 @@ class DiscoveryService:
             )
         return await anyio.to_thread.run_sync(
             lambda: self._set_status(server_id, ok=True, latency_ms=latency)
+        )
+
+    async def test_connection(self, server_id: str) -> TestResult:
+        """Admin Test action: exactly ONE connect + initialize + list attempt.
+
+        Read-only w.r.t. the catalog by contract: no apply_listing, no
+        _set_status, no health tracking, no last-error write. A connector
+        failure is the payload (``ok=False`` with the curated kind/message),
+        never an exception. Raises ``ServerNotFoundError`` for an unknown id
+        and ``ServerDisabledError`` for a disabled server (never dialled,
+        same gate as sync). The bound is the connector factory's own connect
+        timeout; no extra limiter (single attempt, admin-only).
+        """
+        server, target = await anyio.to_thread.run_sync(self._load, server_id)
+        if not server.enabled:
+            raise ServerDisabledError("server is disabled")
+        t0 = time.perf_counter()
+        try:
+            async with self._connector_factory(server, target) as conn:
+                await conn.initialize()
+                tools = await conn.list_tools()
+        except ConnectorError as exc:
+            return TestResult(
+                ok=False,
+                kind=exc.kind,
+                message=exc.message,
+                latency_ms=(time.perf_counter() - t0) * 1000.0,
+                tool_count=0,
+            )
+        return TestResult(
+            ok=True,
+            kind=None,
+            message=None,
+            latency_ms=(time.perf_counter() - t0) * 1000.0,
+            tool_count=len(tools),
         )
 
     def server_ids(self, enabled_only: bool = True) -> list[str]:

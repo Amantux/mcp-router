@@ -281,6 +281,49 @@
         }
       }
     },
+    "/api/v1/servers/{server_id}/test": {
+      "post": {
+        "tags": [
+          "servers"
+        ],
+        "summary": "Test Server Connection",
+        "description": "One read-only connect attempt; the verdict is the payload, not the status.\n\nExactly one connection attempt (connector-factory scoped, bounded by its\nown connect timeout). ``ok=false`` — with the curated ``kind``/``message``\n— is HTTP 200: a dead server is an answer, not a server error. The catalog\nis never written: no listing apply, no status/health change, no last-error\nwrite (that stays with sync). Disabled servers are refused like refresh\n(409); unknown ids are 404.",
+        "operationId": "test_server_connection_api_v1_servers__server_id__test_post",
+        "parameters": [
+          {
+            "name": "server_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Server Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TestOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/tools": {
       "get": {
         "tags": [
@@ -6307,6 +6350,40 @@
             ],
             "title": "Lasthealthat"
           },
+          "lastErrorKind": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lasterrorkind"
+          },
+          "lastErrorAt": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lasterrorat"
+          },
+          "lastErrorMessage": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lasterrormessage"
+          },
           "toolCount": {
             "type": "integer",
             "title": "Toolcount"
@@ -6330,6 +6407,9 @@
           "version",
           "lastDiscoveredAt",
           "lastHealthAt",
+          "lastErrorKind",
+          "lastErrorAt",
+          "lastErrorMessage",
           "toolCount",
           "envNames"
         ],
@@ -7183,6 +7263,53 @@
           "questions"
         ],
         "title": "SystemOneRequest"
+      },
+      "TestOut": {
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "title": "Ok"
+          },
+          "kind": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Kind"
+          },
+          "message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Message"
+          },
+          "latencyMs": {
+            "type": "number",
+            "title": "Latencyms"
+          },
+          "toolCount": {
+            "type": "integer",
+            "title": "Toolcount"
+          }
+        },
+        "type": "object",
+        "required": [
+          "ok",
+          "kind",
+          "message",
+          "latencyMs",
+          "toolCount"
+        ],
+        "title": "TestOut"
       },
       "ToolFunnelOut": {
         "properties": {

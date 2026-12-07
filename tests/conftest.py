@@ -19,8 +19,63 @@ from __future__ import annotations
 
 import os
 import re
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
 
 import pytest
+
+# Run from a bare checkout: when the package is not installed, put this tree's
+# src/ on sys.path and hand the same path to child processes — several suites
+# spawn `python -m mcprouter`, `python -m bench.*` and `python -c "import
+# mcprouter..."`, which only see an installed package or PYTHONPATH. When
+# mcprouter is installed (CI, make check) this whole block is a no-op.
+try:
+    import mcprouter  # noqa: F401
+except ModuleNotFoundError:
+    _SRC = str(Path(__file__).resolve().parents[1] / "src")
+    sys.path.insert(0, _SRC)
+    os.environ["PYTHONPATH"] = os.pathsep.join(
+        [_SRC, *filter(None, [os.environ.get("PYTHONPATH")])]
+    )
+
+
+def _exec_tmp_root() -> Path | None:
+    """The first writable directory whose files can be executed.
+
+    pytest's tmp root has to be executable: the entrypoint tests put a `python`
+    shim there and run it from PATH. Some sandboxes mount /tmp noexec (and the
+    forge's checkout under /tmp), so fall back to the checkout, the venv, HOME,
+    then /dev/shm. ``None`` means the default stayed usable.
+    """
+    default = Path(tempfile.gettempdir())
+    candidates = [default, Path(__file__).resolve().parents[1] / ".pytest-tmp"]
+    if sys.prefix != sys.base_prefix:  # a venv: its root is writable and exec
+        candidates.append(Path(sys.prefix) / ".pytest-tmp")
+    candidates += [
+        Path.home() / ".cache" / "pytest-tmp",
+        Path("/dev/shm") / f"pytest-tmp-{os.getuid()}",
+    ]
+    for root in candidates:
+        probe = root / f".mcpr-exec-probe-{os.getpid()}"
+        try:
+            root.mkdir(parents=True, exist_ok=True)
+            probe.write_text("#!/bin/sh\nexit 0\n")
+            probe.chmod(0o700)
+            if subprocess.run([str(probe)], capture_output=True, check=False).returncode == 0:
+                return None if root == default else root
+        except OSError:
+            continue
+        finally:
+            probe.unlink(missing_ok=True)
+    return None
+
+
+_TMP = _exec_tmp_root()
+if _TMP is not None:
+    os.environ["TMPDIR"] = str(_TMP)
+    tempfile.tempdir = None
 
 # Before the first import of tests.support: keep pytest's assert rewriting there.
 pytest.register_assert_rewrite("tests.support")

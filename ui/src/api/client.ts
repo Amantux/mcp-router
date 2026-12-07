@@ -61,6 +61,7 @@ import type {
   RoutedSkill,
   AnalyticsKind,
   RouteKind,
+  ServerTestResult,
   ToolDetail,
   ToolQuery,
   JsonObject,
@@ -291,6 +292,11 @@ export function registerServer(body: RegisterServerRequest): Promise<MCPServer> 
 export async function refreshServer(id: string): Promise<MCPServer> {
   const raw = await request<MCPServer | { server: MCPServer }>("POST", `${API_BASE}/servers/${encodeURIComponent(id)}/refresh`);
   return "server" in raw ? raw.server : raw;
+}
+
+// CONTRACT: POST /servers/{id}/test returns the connect verdict {ok, kind, message, latencyMs, toolCount} verified: client.test.ts › posts the test route and returns the verdict
+export async function testServer(id: string, signal?: AbortSignal): Promise<ServerTestResult> {
+  return request("POST", `${API_BASE}/servers/${encodeURIComponent(id)}/test`, { signal });
 }
 
 // CONTRACT: PATCH /servers/{id} {enabled} verified: ServersPage.test.tsx › disabling asks first (naming the server and the consequence); cancelling sends nothing
