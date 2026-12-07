@@ -136,10 +136,60 @@ async def test_unreachable_http_is_curated() -> None:
 
 
 async def test_missing_stdio_command_is_curated() -> None:
+    """The operator's own command token survives curation (they must see what
+    to fix); raw exception text — errno, OS message — does not."""
     target = ServerTarget(transport="stdio", command=("definitely-not-a-real-binary-xyz",))
     with pytest.raises(SpawnFailedError) as ei:
         await Connector(target).connect()
-    assert "definitely-not" not in ei.value.message
+    assert ei.value.kind == "spawn_failed"
+    assert ei.value.message == "command not found: definitely-not-a-real-binary-xyz"
+    assert "Errno" not in ei.value.message
+
+
+def test_curate_splits_stdio_spawn_failures_by_type() -> None:
+    """Unit contract for the stdio+connect branch of _curate: fixed messages,
+    at most the operator's own command token, never str(exc)."""
+    curate = connector_mod._curate
+    detail = "internal os detail that must never surface"
+
+    # OSError subclasses take positional (errno, strerror, filename) only —
+    # the same shape the OS itself raises. `detail` sits in strerror: it must
+    # never reach a curated message.
+    err = curate(FileNotFoundError(2, detail, "nope"), phase="connect", transport="stdio")
+    assert isinstance(err, SpawnFailedError)
+    assert err.kind == "spawn_failed"
+    assert err.message == "command not found: nope"
+
+    # No filename to show -> the generic fixed string.
+    err = curate(FileNotFoundError(2, detail), phase="connect", transport="stdio")
+    assert err.message == "server command could not be started"
+
+    err = curate(PermissionError(13, detail), phase="connect", transport="stdio")
+    assert isinstance(err, SpawnFailedError)
+    assert err.message == "command is not executable"
+
+    err = curate(OSError(5, detail), phase="connect", transport="stdio")
+    assert err.message == "server command could not be started"
+
+    err = curate(ValueError(detail), phase="connect", transport="stdio")
+    assert err.message == "server command could not be started"
+
+    # Wrapped in the ExceptionGroup the SDK actually raises: same split.
+    grp = ExceptionGroup("spawn group", [FileNotFoundError(2, detail, "nope")])
+    assert curate(grp, phase="connect", transport="stdio").message == "command not found: nope"
+
+
+def test_curate_spawn_split_is_stdio_connect_only() -> None:
+    """Other transports and phases keep their existing curation."""
+    curate = connector_mod._curate
+    fnf = FileNotFoundError(2, "internal os detail", "nope")
+    err = curate(fnf, phase="connect", transport="streamable-http")
+    assert isinstance(err, ServerUnreachableError)
+    assert err.message == "server is unreachable"
+
+    err = curate(fnf, phase="tools/list", transport="stdio")
+    assert isinstance(err, ServerUnreachableError)
+    assert err.message == "server is unreachable"
 
 
 async def test_stdio_stderr_never_leaks(tmp_path: Path) -> None:

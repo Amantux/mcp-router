@@ -7,6 +7,14 @@ Upgrade steps: [docs/upgrade.md](docs/upgrade.md).
 
 ## [Unreleased]
 
+### Added
+
+- Servers persist their last connection failure (`lastErrorKind`,
+  `lastErrorMessage`, `lastErrorAt` on `GET /api/v1/servers`), and
+  `POST /api/v1/servers/{id}/test` (admin) re-runs the connection on demand;
+  the dashboard's **Servers** page shows the failure caption and a per-row
+  **Test** action.
+
 ## [0.6.0] - 2026-10-09
 
 Wave 6: security posture, full-surface test coverage with meta-tests, Alembic baseline, CI restructure.

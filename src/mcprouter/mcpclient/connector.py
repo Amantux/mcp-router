@@ -109,6 +109,14 @@ def _curate(exc: BaseException, *, phase: str, transport: str) -> ConnectorError
             return ConnectorTimeoutError(f"server did not respond in time ({phase})")
     leaf = leaves[0]
     if transport == "stdio" and phase == "connect" and isinstance(leaf, OSError | ValueError):
+        # FileNotFoundError/PermissionError are OSError subclasses, so they are
+        # checked before the generic fallback. leaf.filename is the argv[0] the
+        # OS failed to exec — the operator's own command token, not a secret;
+        # no errno text, path contents, env, or str(exc) ever reaches a message.
+        if isinstance(leaf, FileNotFoundError) and leaf.filename:
+            return SpawnFailedError(f"command not found: {leaf.filename}")
+        if isinstance(leaf, PermissionError):
+            return SpawnFailedError("command is not executable")
         return SpawnFailedError("server command could not be started")
     if isinstance(leaf, httpx2.HTTPStatusError):
         return ServerUnreachableError(f"server returned HTTP {leaf.response.status_code}")
