@@ -6,17 +6,26 @@ from __future__ import annotations
 import sys
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session, sessionmaker
 from testbed.fleet import generate_fleet
 from testbed.harness import InprocFleet, stdio_command_for_index, stdio_env
 
 from mcprouter.api.app import create_app
 from mcprouter.discovery import DiscoveryService
-from mcprouter.models import ExecutionRecord, PolicyRule
+from mcprouter.mcpclient import Connector, ServerTarget
+from mcprouter.models import (
+    ExecutionRecord,
+    MCPServerRecord,
+    MCPToolRecord,
+    PolicyRule,
+    ToolVersionRecord,
+)
 from mcprouter.settings import Settings
 
 from .conftest import TEST_DB_URL, requires_db
@@ -69,12 +78,20 @@ def test_create_and_list_wire_shape(client: TestClient, fleet: InprocFleet) -> N
         "version",
         "lastDiscoveredAt",
         "lastHealthAt",
+        "lastErrorKind",
+        "lastErrorAt",
+        "lastErrorMessage",
         "toolCount",
         "envNames",
     }
     assert body["status"] == "unknown" and body["toolCount"] == 0
+    # Never failed -> the last-error triple is null (camelCase wire names).
+    assert body["lastErrorKind"] is None
+    assert body["lastErrorAt"] is None
+    assert body["lastErrorMessage"] is None
     listed = client.get("/api/v1/servers").json()
     assert [s["name"] for s in listed] == ["github"]
+    assert listed[0]["lastErrorKind"] is None
     assert client.get(f"/api/v1/servers/{body['id']}").json()["id"] == body["id"]
     assert client.get("/api/v1/servers/nope").status_code == 404
 
@@ -232,6 +249,116 @@ def test_refresh_of_disabled_server_conflicts(client: TestClient, fleet: InprocF
     sid = r.json()["id"]
     resp = client.post(f"/api/v1/servers/{sid}/refresh")
     assert resp.status_code == 409 and resp.json() == {"detail": "server is disabled"}
+
+
+# ------------------------------------------------- admin Test action (read-only)
+def test_test_action_reports_ok_with_tool_count(client: TestClient, fleet: InprocFleet) -> None:
+    sid = _create_inproc(client, fleet, "github")["id"]
+    r = client.post(f"/api/v1/servers/{sid}/test")
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert set(body) == {"ok", "kind", "message", "latencyMs", "toolCount"}
+    assert body["ok"] is True and body["kind"] is None and body["message"] is None
+    assert body["toolCount"] == 12 and body["latencyMs"] >= 0
+
+
+def test_test_action_failure_is_a_200_payload(client: TestClient, fleet: InprocFleet) -> None:
+    """A dead server is an answer, not a server error: 200 + ok=false with the
+    curated kind/message (never upstream text)."""
+    sid = _create_inproc(client, fleet, "jenkins")["id"]
+    fleet.down.add("jenkins")
+    r = client.post(f"/api/v1/servers/{sid}/test")
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["ok"] is False
+    assert body["kind"] == "unreachable" and body["message"] == "server is unreachable"
+    assert body["toolCount"] == 0
+
+
+def test_test_action_unknown_server_is_404(client: TestClient) -> None:
+    assert client.post("/api/v1/servers/nope/test").status_code == 404
+
+
+def test_test_action_disabled_server_conflicts(client: TestClient, fleet: InprocFleet) -> None:
+    """Same gate as refresh: a disabled server is never dialled, not even by Test."""
+    r = client.post(
+        "/api/v1/servers",
+        json={
+            "name": "github",
+            "transport": "streamable-http",
+            "endpoint": fleet.endpoint("github"),
+            "enabled": False,
+        },
+    )
+    sid = r.json()["id"]
+    resp = client.post(f"/api/v1/servers/{sid}/test")
+    assert resp.status_code == 409 and resp.json() == {"detail": "server is disabled"}
+
+
+def _catalog_snapshot(db: SF, server_id: str) -> dict[str, Any]:
+    """Everything a Test call must leave untouched: the server row (status,
+    version, discovery/health/last-error stamps), the tool rows, the version
+    history."""
+    with db() as s:
+        srv = s.get(MCPServerRecord, server_id)
+        assert srv is not None
+        tools = sorted(
+            (
+                (t.id, t.name, t.version, t.available, t.schema_hash, t.description)
+                for t in s.scalars(
+                    select(MCPToolRecord).where(MCPToolRecord.server_id == server_id)
+                )
+            ),
+            key=lambda row: row[1],
+        )
+        versions = s.scalar(
+            select(func.count(ToolVersionRecord.id))
+            .join(MCPToolRecord, ToolVersionRecord.tool_id == MCPToolRecord.id)
+            .where(MCPToolRecord.server_id == server_id)
+        )
+        return {
+            "server": (
+                srv.status,
+                srv.server_version,
+                srv.last_discovered_at,
+                srv.last_health_at,
+                srv.last_error_kind,
+                srv.last_error_message,
+                srv.last_error_at,
+            ),
+            "tools": tools,
+            "versions": versions,
+        }
+
+
+def test_test_action_is_read_only_and_makes_one_attempt(db: SF, fleet: InprocFleet) -> None:
+    calls: list[str] = []
+
+    def factory(server: MCPServerRecord, target: ServerTarget) -> Connector:
+        calls.append(server.name)
+        made: Connector = fleet.factory(server, target)
+        return made
+
+    app = create_app(Settings(database_url=TEST_DB_URL), env={})
+    app.state.discovery = DiscoveryService(app.state.session_factory, connector_factory=factory)
+    with TestClient(app) as c:
+        sid = str(_create_inproc(c, fleet, "github")["id"])
+        assert c.post(f"/api/v1/servers/{sid}/refresh").status_code == 200
+        before = _catalog_snapshot(db, sid)
+        assert before["server"][0] == "healthy"  # populated by the refresh
+        calls.clear()
+
+        ok = c.post(f"/api/v1/servers/{sid}/test")
+        assert ok.status_code == 200 and ok.json()["ok"] is True
+        assert calls == ["github"]  # exactly one attempt, no retries
+        assert _catalog_snapshot(db, sid) == before
+
+        fleet.down.add("github")  # same server, now dead: still one attempt
+        bad = c.post(f"/api/v1/servers/{sid}/test")
+        assert bad.status_code == 200 and bad.json()["ok"] is False
+        assert calls == ["github", "github"]
+        after = _catalog_snapshot(db, sid)
+        assert after == before  # no status flip, no last-error write, no tool change
 
 
 def test_endpoint_query_secrets_are_redacted(client: TestClient) -> None:

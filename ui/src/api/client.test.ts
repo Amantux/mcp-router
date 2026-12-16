@@ -16,6 +16,7 @@ import {
   refreshServer,
   normaliseSimulation,
   snakeToCamel,
+  testServer,
 } from "./client";
 import { mockFetch } from "../test/render";
 
@@ -233,6 +234,26 @@ describe("refreshServer", () => {
     });
     const s = await refreshServer("s1");
     expect([s.id, s.toolCount]).toEqual(["s1", 12]);
+  });
+});
+
+describe("testServer", () => {
+  it("posts the test route and returns the verdict", async () => {
+    const { calls } = mockFetch({
+      "POST /api/v1/servers/s1/test": () => ({
+        json: { ok: false, kind: "spawn_failed", message: "command not found: npx", latency_ms: 3, tool_count: 0 },
+      }),
+    });
+    const verdict = await testServer("s1");
+    expect([verdict.ok, verdict.kind, verdict.message, verdict.latencyMs, verdict.toolCount]).toEqual([
+      false,
+      "spawn_failed",
+      "command not found: npx",
+      3,
+      0,
+    ]);
+    expect(calls).toHaveLength(1);
+    expect([calls[0].method, calls[0].path]).toEqual(["POST", "/api/v1/servers/s1/test"]);
   });
 });
 

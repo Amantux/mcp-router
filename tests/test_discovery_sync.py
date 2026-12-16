@@ -207,6 +207,31 @@ def test_hostile_listing_entries_are_skipped(db: SF) -> None:
 
 # ------------------------------------------------------------ failures/health
 @requires_db
+async def test_failed_sync_records_last_error_and_success_clears_it(db: SF) -> None:
+    fleet = InprocFleet(generate_fleet(1))
+    sid = _register(db, fleet)["github"]
+    svc = DiscoveryService(db, connector_factory=fleet.factory)
+    await svc.sync_server(sid)
+
+    fleet.down.add("github")
+    with pytest.raises(ConnectorError) as ei:
+        await svc.sync_server(sid)
+    srv = _server(db, sid)
+    assert srv.last_error_kind == ei.value.kind == "unreachable"
+    assert srv.last_error_message == ei.value.message == "server is unreachable"
+    assert srv.last_error_at is not None and srv.last_error_at.tzinfo is not None
+    assert srv.status == "degraded"  # health transition unchanged
+
+    fleet.down.clear()
+    await svc.sync_server(sid)
+    srv = _server(db, sid)
+    assert srv.last_error_kind is None
+    assert srv.last_error_message is None
+    assert srv.last_error_at is None
+    assert srv.status == "healthy"
+
+
+@requires_db
 async def test_outage_does_not_remove_tools_and_drives_health(db: SF) -> None:
     fleet = InprocFleet(generate_fleet(1))
     sid = _register(db, fleet)["github"]

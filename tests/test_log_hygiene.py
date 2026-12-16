@@ -54,6 +54,7 @@ CURATED = {
     "SchemaVersionError",
     "SkillValidationError",
     "SourceError",
+    "SpawnFailedError",
     "StalenessTimeout",
 }
 # Expressions reviewed as safe in a curated message (source text of the
@@ -66,21 +67,24 @@ ALLOWED_EXPRS = {
     "idx + 1",  # auth/keys.py: entry number in MCPR_AGENT_KEYS, never the entry
     "agent_id",  # auth/keys.py, principals.py: regex-validated [A-Za-z0-9_.-]{1,120}
     "type(exc).__name__",  # inference/engine.py: class name only, never str(exc)
+    # mcpclient/connector.py: FileNotFoundError.filename is the argv[0] the OS
+    # failed to exec — the operator's own command token, never str(exc) output.
+    "leaf.filename",
 }
 
 
 def curated_interpolations(source: str, filename: str = "<src>") -> list[str]:
-    """`file:line expr` for every interpolated expression in a raise of a
-    curated class that is not in ALLOWED_EXPRS."""
+    """`file:line expr` for every interpolated expression in a construction of
+    a curated class (raise, return, or assignment) not in ALLOWED_EXPRS."""
     bad: list[str] = []
     for node in ast.walk(ast.parse(source, filename)):
-        if not isinstance(node, ast.Raise) or not isinstance(node.exc, ast.Call):
+        if not isinstance(node, ast.Call):
             continue
-        func = node.exc.func
+        func = node.func
         name = func.id if isinstance(func, ast.Name) else getattr(func, "attr", None)
         if name not in CURATED:
             continue
-        for arg in [*node.exc.args, *(k.value for k in node.exc.keywords)]:
+        for arg in [*node.args, *(k.value for k in node.keywords)]:
             for sub in ast.walk(arg):
                 if isinstance(sub, ast.FormattedValue):
                     expr = ast.unparse(sub.value)

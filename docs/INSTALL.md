@@ -130,7 +130,8 @@ curl -s -X POST localhost:8400/api/v1/servers/import -H "$ADMIN" \
 
 To add one server, use `POST /api/v1/servers` or the dashboard's **Servers**
 page. After that, add the policy rules from section 2 that reference the new
-server ids.
+server ids. A server that fails to connect explains itself on the **Servers**
+page — press **Test** on its row to re-run the connection (section 7).
 
 **Skill sources.** Register a local skill directory (absolute path) or a git
 source (https only), then sync it:
@@ -363,3 +364,18 @@ curl -s localhost:8400/api/v1/models/health -H "$ADMIN"     # admin-only; infere
 | Empty tool list, or only `router.find_tools` | The agent has no policy rules yet (deny-by-default), no servers are registered, or no route has run yet. Add rules (section 2), then call `router.find_tools`. |
 | Tools never change after `find_tools` | The client caches its tool list. Refresh it as described for that client in section 4. Calling an authorized tool by name still works. |
 | `auth.dev_mode` warning in logs | No agent keys, no admin token and no principals are configured, so the admin API is open. Use this only on localhost. Set `MCPR_ADMIN_TOKEN` and `MCPR_AGENT_KEYS` before any real use. |
+
+### A server shows as offline
+
+When a server shows as offline, the Servers page caption shows the failure
+kind and message. Press **Test** on the row to re-run the connection. The kind
+says where to look:
+
+| Kind | Cause / fix |
+|---|---|
+| `invalid_target` | The registration data is malformed — a bad URL, or an empty stdio command. Re-register with a valid endpoint/command (section 3). |
+| `spawn_failed` | The stdio child could not start. `command not found: <cmd>` — the binary is not on the router's PATH: install it, or use an absolute path in the command. `command is not executable` — the file lacks the exec bit: `chmod +x`. `server command could not be started` — the command exists but failed to start: check its arguments and required environment variables (the router does not inherit your shell env). |
+| `unreachable` | A network-level failure, or the peer closed the connection. Check the endpoint URL, the firewall, and that the server process is running. |
+| `timeout` | The server did not respond within the connect timeout — a slow start (cold `npx`/`uvx` cache) or a hung process. Press **Test** again, then inspect the server. |
+| `protocol` | The server answered, but not with something usable (malformed response, failed negotiation). Usually a version mismatch: update the server or the router. |
+| `not_connected` | Internal API misuse; it should not appear from sync. If you see it, report it. |
