@@ -19,8 +19,97 @@ from __future__ import annotations
 
 import os
 import re
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
 
 import pytest
+
+
+def _probe_exec(root: Path) -> bool:
+    """True when a file written under ``root`` can be executed from there."""
+    probe = root / f".mcpr-exec-probe-{os.getpid()}"
+    try:
+        root.mkdir(parents=True, exist_ok=True)
+        probe.write_text("#!/bin/sh\nexit 0\n")
+        probe.chmod(0o700)
+        return (
+            subprocess.run([str(probe)], capture_output=True, check=False, timeout=10).returncode
+            == 0
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    finally:
+        probe.unlink(missing_ok=True)
+
+
+def _mount_scratch_roots() -> list[Path]:
+    """A scratch directory at the root of every writable, exec mount.
+
+    The candidate list in ``_exec_tmp_root`` is a guess: a sandbox can mount the
+    tmp dir, the checkout and HOME all ``noexec`` while leaving another volume
+    executable. ``/proc/self/mountinfo`` names what is actually there, so this
+    is the last resort instead of one more guess.
+    """
+    try:
+        lines = Path("/proc/self/mountinfo").read_text().splitlines()
+    except OSError:
+        return []
+    roots: list[Path] = []
+    for line in lines:
+        if " - " not in line:
+            continue
+        fields = line.split(" ")
+        rest = line.split(" - ", 1)[1].split(" ")
+        if len(fields) < 7 or len(rest) < 3:  # fstype, source, super options
+            continue
+        options = fields[5].split(",")
+        if "rw" not in options or "noexec" in options or "noexec" in rest[2].split(","):
+            continue
+        mount = (
+            fields[4]
+            .replace("\\040", " ")
+            .replace("\\011", "\t")
+            .replace("\\012", "\n")
+            .replace("\\134", "\\")
+        )
+        path = Path(mount)
+        if len(path.parts) < 2 or path.parts[1] in ("proc", "sys", "dev"):
+            continue  # not "/" and not a pseudo-filesystem
+        roots.append(path / f".pytest-tmp-{os.getuid()}")
+    return roots
+
+
+def _exec_tmp_root() -> Path | None:
+    """The first writable temp directory whose files can actually be executed.
+
+    ``tmp_path`` follows the system temp dir, and suites here run a ``python``
+    shim they write there (``tests/test_entrypoint.py``, the stdio connector
+    tests). A temp dir on a ``noexec`` mount — common in hardened sandboxes and
+    the forge's clone under ``/tmp`` — makes those shims unrunnable, which the
+    shell then hides by falling through to the next ``python`` on PATH.
+    ``None`` means the default stayed usable.
+    """
+    default = Path(tempfile.gettempdir())
+    candidates = [default, Path(__file__).resolve().parents[1] / ".pytest-tmp"]
+    if sys.prefix != sys.base_prefix:  # a venv: its root is writable and exec
+        candidates.append(Path(sys.prefix) / ".pytest-tmp")
+    candidates += [
+        Path.home() / ".cache" / "pytest-tmp",
+        Path("/dev/shm") / f"pytest-tmp-{os.getuid()}",
+    ]
+    for root in [*candidates, *_mount_scratch_roots()]:
+        if not _probe_exec(root):
+            continue
+        return None if root == default else root
+    return None
+
+
+_EXEC_TMP = _exec_tmp_root()
+if _EXEC_TMP is not None:
+    os.environ["TMPDIR"] = str(_EXEC_TMP)
+    tempfile.tempdir = None
 
 # Before the first import of tests.support: keep pytest's assert rewriting there.
 pytest.register_assert_rewrite("tests.support")
@@ -38,6 +127,7 @@ pytest_plugins = [
     "tests.support.db",
     "tests.support.settings",
     "tests.support.route_hits",
+    "tests.support.migrations",
 ]
 
 #: Marks a test as needing the database (kept as a name: 55 modules import it).

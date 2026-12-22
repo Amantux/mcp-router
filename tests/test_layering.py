@@ -4,6 +4,8 @@ and the `api/deps_auth.py` façade keeps every pre-move name (P-607, D10)."""
 from __future__ import annotations
 
 import ast
+import fnmatch
+import re
 from pathlib import Path
 
 import pytest
@@ -231,3 +233,255 @@ def _private_cross_package_imports() -> list[str]:
 
 def test_no_private_name_is_imported_across_packages() -> None:
     assert _private_cross_package_imports() == []
+
+
+# ---------------------------------------------------------------------------
+# Credential env column layering: only discovery/credentials.py reads/writes
+# ServerCredentialRecord.env; everything else goes through get_env/set_env.
+# ---------------------------------------------------------------------------
+
+MODELS_MODULE = "mcprouter.models"
+RECORD_CLASS = "ServerCredentialRecord"
+
+# Repo-root-relative paths. Migrations are globbed so a future revision is
+# covered without editing this list; every entry must still resolve (see the
+# staleness test). secrets_at_rest.py is deliberately absent: it only handles
+# dicts, never the ORM record.
+CREDENTIAL_ENV_ALLOWLIST = (
+    "src/mcprouter/discovery/credentials.py",
+    "src/mcprouter/migrations/versions/v000*.py",
+    # The migration CLI reads the stored form only to decide whether a row
+    # needs re-wrapping; it writes exclusively through set_env.
+    "src/mcprouter/migrate.py",
+)
+
+_REPO_ROOT = SRC.parents[1]
+
+_CREDENTIAL_TABLE = re.compile(r"\bmcp_server_credentials\b")
+_ENV_COLUMN = re.compile(r"\benv\b")
+
+
+def _dotted(node: ast.AST) -> str | None:
+    """The dotted spelling of a Name/Attribute chain, or None."""
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Attribute):
+        base = _dotted(node.value)
+        return None if base is None else f"{base}.{node.attr}"
+    return None
+
+
+def _credential_tokens(path: Path, tree: ast.AST) -> tuple[set[str], dict[str, str]]:
+    """Local names for the class and aliases for the models module.
+
+    Resolves ``from mcprouter.models import ServerCredentialRecord [as X]``,
+    ``from mcprouter import models`` and ``import mcprouter.models [as m]``;
+    import normalisation mirrors :func:`_absolute`.
+    """
+    class_names: set[str] = set()
+    module_aliases: dict[str, str] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            mod = _absolute(node, path)
+            for alias in node.names:
+                bound = alias.asname or alias.name
+                full = f"{mod}.{alias.name}" if mod else alias.name
+                if full == f"{MODELS_MODULE}.{RECORD_CLASS}":
+                    class_names.add(bound)
+                elif full == MODELS_MODULE:
+                    module_aliases[bound] = MODELS_MODULE
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name == MODELS_MODULE and alias.asname:
+                    module_aliases[alias.asname] = MODELS_MODULE
+    return class_names, module_aliases
+
+
+def _is_credential_class(
+    node: ast.AST, class_names: set[str], module_aliases: dict[str, str]
+) -> bool:
+    if isinstance(node, ast.Name):
+        return node.id in class_names
+    dotted = _dotted(node)
+    if dotted is None:
+        return False
+    head, _, rest = dotted.partition(".")
+    if head in module_aliases:
+        dotted = module_aliases[head] + (f".{rest}" if rest else "")
+    return dotted == f"{MODELS_MODULE}.{RECORD_CLASS}"
+
+
+def _mentions_credential_class(
+    node: ast.AST, class_names: set[str], module_aliases: dict[str, str]
+) -> bool:
+    return any(_is_credential_class(sub, class_names, module_aliases) for sub in ast.walk(node))
+
+
+def _is_credential_instance(
+    node: ast.AST, class_names: set[str], module_aliases: dict[str, str]
+) -> bool:
+    """A call that yields a record (or records): constructor, ``session.get``,
+    a query/select/scalars/execute, or a chained ``.first()``/``.scalar()``.
+
+    Conservative on purpose: any call mentioning the class counts, because a
+    missed read is worse than a binding that never touches ``.env``.
+    """
+    return isinstance(node, ast.Call) and _mentions_credential_class(
+        node, class_names, module_aliases
+    )
+
+
+def _target_names(node: ast.AST) -> set[str]:
+    if isinstance(node, ast.Name):
+        return {node.id}
+    if isinstance(node, (ast.Tuple, ast.List)):
+        return {name for elt in node.elts for name in _target_names(elt)}
+    if isinstance(node, ast.Starred):
+        return _target_names(node.value)
+    return set()
+
+
+def _credential_record_bindings(
+    path: Path, tree: ast.AST
+) -> tuple[set[str], set[str], dict[str, str]]:
+    """Names bound to a ServerCredentialRecord instance (or a collection of
+    them), plus class aliases, reaching a fixpoint for loop variables and
+    simple aliases.
+
+    Catches construction, ``session.get``, query/select/scalars and imports in
+    both ``from ... import`` and ``import ... as`` forms.
+    """
+    class_names, module_aliases = _credential_tokens(path, tree)
+    records: set[str] = set()
+    changed = True
+    while changed:
+        changed = False
+        for node in ast.walk(tree):
+            targets: list[ast.AST] = []
+            value: ast.AST | None = None
+            if isinstance(node, ast.Assign):
+                targets, value = list(node.targets), node.value
+            elif isinstance(node, ast.AnnAssign) and node.value is not None:
+                targets, value = [node.target], node.value
+            elif isinstance(node, (ast.For, ast.AsyncFor)):
+                targets, value = [node.target], node.iter
+            elif isinstance(node, ast.comprehension):
+                targets, value = [node.target], node.iter
+            elif isinstance(node, ast.withitem) and node.optional_vars is not None:
+                targets, value = [node.optional_vars], node.context_expr
+            if value is None:
+                continue
+            # `Alias = ServerCredentialRecord` makes Alias another class spelling.
+            if (
+                isinstance(node, ast.Assign)
+                and isinstance(node.targets[0], ast.Name)
+                and _is_credential_class(value, class_names, module_aliases)
+            ):
+                name = node.targets[0].id
+                if name not in class_names:
+                    class_names.add(name)
+                    changed = True
+                continue
+            if not (
+                _is_credential_instance(value, class_names, module_aliases)
+                or (isinstance(value, ast.Name) and value.id in records)
+            ):
+                continue
+            for target in targets:
+                for name in _target_names(target):
+                    if name not in records:
+                        records.add(name)
+                        changed = True
+    return records, class_names, module_aliases
+
+
+def _is_credential_sql(value: str) -> bool:
+    return bool(_CREDENTIAL_TABLE.search(value) and _ENV_COLUMN.search(value))
+
+
+def _env_accesses(
+    tree: ast.AST,
+    record_names: set[str],
+    class_names: set[str],
+    module_aliases: dict[str, str],
+) -> list[str]:
+    found: list[str] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute) and node.attr == "env":
+            target = node.value
+            bound = isinstance(target, ast.Name) and target.id in record_names
+            if bound or _mentions_credential_class(target, class_names, module_aliases):
+                found.append(f"{node.lineno}: .env on ServerCredentialRecord")
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+            if _is_credential_sql(node.value):
+                found.append(f"{node.lineno}: mcp_server_credentials.env in SQL")
+        elif isinstance(node, ast.JoinedStr):
+            literal = "".join(
+                part.value
+                for part in node.values
+                if isinstance(part, ast.Constant) and isinstance(part.value, str)
+            )
+            if _is_credential_sql(literal):
+                found.append(f"{node.lineno}: mcp_server_credentials.env in SQL")
+    return found
+
+
+def _credential_env_hits(path: Path, source: str | None = None) -> list[str]:
+    tree = ast.parse(path.read_text() if source is None else source, str(path))
+    records, class_names, module_aliases = _credential_record_bindings(path, tree)
+    return _env_accesses(tree, records, class_names, module_aliases)
+
+
+def _credential_env_offenders() -> dict[str, list[str]]:
+    """Credential env access outside the allowlist, keyed by repo-relative path."""
+    offenders: dict[str, list[str]] = {}
+    for path in sorted(SRC.rglob("*.py")):
+        rel = path.relative_to(_REPO_ROOT).as_posix()
+        if any(fnmatch.fnmatchcase(rel, pattern) for pattern in CREDENTIAL_ENV_ALLOWLIST):
+            continue
+        hits = _credential_env_hits(path)
+        if hits:
+            offenders[rel] = hits
+    return offenders
+
+
+def test_only_the_credentials_loader_reads_the_credential_env_column() -> None:
+    """Only discovery/credentials.py, the credential migrations and the
+    migration CLI may read/write ServerCredentialRecord.env; everything else
+    uses get_env/set_env."""
+    offenders = _credential_env_offenders()
+    assert offenders == {}, (
+        "modules outside discovery/credentials.py, the credential migrations and the migration "
+        "CLI read or write ServerCredentialRecord.env directly (use get_env/set_env from "
+        f"mcprouter.discovery.credentials): {offenders}"
+    )
+
+
+def test_credential_env_scanner_sees_import_alias_and_query_forms() -> None:
+    probe = (
+        "from mcprouter.models import ServerCredentialRecord\n"
+        "rec = ServerCredentialRecord(server_id='x', env={})\n"
+        "print(rec.env)\n"
+        "import mcprouter.models as m\n"
+        "row = session.get(m.ServerCredentialRecord, 'x')\n"
+        "print(row.env)\n"
+        "rows = session.scalars(select(ServerCredentialRecord))\n"
+        "for r in rows:\n"
+        "    print(r.env)\n"
+        "SQL = 'SELECT env FROM mcp_server_credentials'\n"
+    )
+    hits = _credential_env_hits(SRC / "api" / "probe.py", probe)
+    assert len(hits) == 4, hits
+
+
+def test_credential_env_allowlist_is_not_stale() -> None:
+    """Every allowlisted path must exist, so deleting or renaming the loader
+    fails loudly instead of quietly opening the gate."""
+    stale = [
+        pattern
+        for pattern in CREDENTIAL_ENV_ALLOWLIST
+        if not any(path.is_file() for path in _REPO_ROOT.glob(pattern))
+    ]
+    assert stale == [], (
+        f"allowlisted paths no longer exist (remove from CREDENTIAL_ENV_ALLOWLIST): {stale}"
+    )

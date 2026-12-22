@@ -16,6 +16,10 @@ For a deployment, put these in `.env` next to `docker-compose.yml`
 | `MCPR_DATABASE_URL_FILE` | unset | path, secret | File holding `MCPR_DATABASE_URL` (Docker secret); wins over `MCPR_DATABASE_URL`. |
 | `MCPR_AGENT_KEYS` | unset | comma list of `agentId:key`, secret | Comma list of `agentId:key` pairs. Each pair seeds (or re-keys) an agent principal at startup; only the key hash is stored. |
 | `MCPR_AGENT_KEYS_FILE` | unset | path, secret | File holding `MCPR_AGENT_KEYS` (Docker secret); wins over `MCPR_AGENT_KEYS`. |
+| `MCPR_SECRETS_KEY` | unset | string, secret | Credential-at-rest encryption key (Fernet: urlsafe-base64 of exactly 32 bytes). Unset: stored credentials stay plaintext. Losing this key makes the stored credentials unrecoverable. |
+| `MCPR_SECRETS_KEY_FILE` | unset | path, secret | File holding `MCPR_SECRETS_KEY`; wins over it. |
+| `MCPR_SECRETS_OLD_KEYS` | unset | comma list, secret | Comma list of previous Fernet keys still accepted for decryption while rotating `MCPR_SECRETS_KEY`. |
+| `MCPR_SECRETS_OLD_KEYS_FILE` | unset | path, secret | File holding `MCPR_SECRETS_OLD_KEYS`; wins over it. |
 | `MCPR_ADMIN_TOKEN` | unset | string, secret | Admin API bearer token. Unset: dev mode while no agents exist, otherwise the admin API fails closed. When it is unset the container binds to loopback, so the published port is unreachable from the host. |
 | `MCPR_ADMIN_TOKEN_FILE` | unset | path, secret | File holding `MCPR_ADMIN_TOKEN` (Docker secret); wins over `MCPR_ADMIN_TOKEN`. |
 | `MCPR_ALLOWED_HOSTS` | unset | comma list | Extra `Host` values accepted besides localhost, `127.0.0.1` and `[::1]` (comma list, `host` or `host:port`). Anything else gets 421. |

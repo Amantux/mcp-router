@@ -270,8 +270,10 @@ class ServerCredentialRecord(Base):
 
     A separate table on purpose: secrets stay out of the `mcp_servers` row that
     every serializer touches. Values are never logged or returned by the API
-    (only variable NAMES). Stored plaintext at rest — encryption-at-rest is an
-    open gap (docs/history/INTEGRATION_NOTES-integration.md).
+    (only variable NAMES). `discovery.credentials` is the only read/write path:
+    with MCPR_SECRETS_KEY configured it stores `env:1:<kid>:<token>` envelopes
+    (mcprouter.secrets_at_rest); without a key (or for legacy rows) values are
+    plaintext and a legacy row is upgraded on its next write.
     """
 
     __tablename__ = "mcp_server_credentials"
