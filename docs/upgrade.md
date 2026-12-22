@@ -85,7 +85,58 @@ From 0.6.0 the schema is versioned with Alembic.
   restore the backup from section 1.
 - **0.6 back to 0.5.x** is not a migration: restore the pre-upgrade dump.
 
-## 5. Breaking changes in 0.6
+## 5. Credentials at rest
+
+The `env` values of stdio servers are stored in the `mcp_server_credentials`
+table; setting `MCPR_SECRETS_KEY` (a Fernet key) encrypts them at rest, so
+database access and backups no longer hand over the plaintext. **Upgrading
+never encrypts anything and never requires the key**: boot stays key-optional,
+plaintext rows keep working, and encryption is a separate, operator-run
+rollout. Generate a key with
+
+```bash
+python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+```
+
+and provision it as `MCPR_SECRETS_KEY=<fernet-key>` in `.env`, or as
+`MCPR_SECRETS_KEY_FILE` pointing at a file that holds it (Docker secret).
+Never commit the value; this page uses `<fernet-key>` as the placeholder.
+Then roll the existing rows over:
+
+```bash
+docker compose run --rm api python -m mcprouter.secrets status       # gate: exit 0 when no plaintext remains
+docker compose run --rm api python -m mcprouter.secrets encrypt --dry-run
+docker compose run --rm api python -m mcprouter.secrets encrypt
+docker compose run --rm api python -m mcprouter.secrets status       # verify: exit 0
+```
+
+Source install: `.venv/bin/python -m mcprouter.secrets …`, against
+`MCPR_DATABASE_URL`. `status` exits 0 only when every row is encrypted, so it
+doubles as the migration gate; `encrypt` is idempotent and verifies each row
+it writes. Dumps taken before the rollout still contain the plaintext values:
+treat pre-migration backups accordingly.
+
+**Downgrading across an encryption migration.** Rows encrypted by a new
+binary are unreadable by an older one, which has no key handling and would
+take the wrapper as the credential value. That is what `rollback` exists for:
+before running an older image, restore plaintext for the rows it must read.
+
+```bash
+docker compose run --rm api python -m mcprouter.secrets rollback --server ID
+docker compose run --rm api python -m mcprouter.secrets rollback --all
+```
+
+A rollback takes exactly one explicit target (`--server ID` or `--all`) and
+restores plaintext in one verified transaction; for a credentials-only change
+you do not need the section 1 backup-restore. Two cautions:
+
+- **Losing the key loses the encrypted values.** There is no recovery
+  without it, so back `MCPR_SECRETS_KEY` up like the database itself.
+  Plaintext rows are unaffected by key loss.
+- Rollback is per-row state: rows you did not roll back stay encrypted and
+  stay unreadable by the older image.
+
+## 6. Breaking changes in 0.6
 
 These need action when you upgrade from 0.5.x:
 
@@ -99,7 +150,7 @@ These need action when you upgrade from 0.5.x:
   421 on every path, not only `/mcp`.
 - `/metrics` needs the admin bearer token when one is configured.
 
-## 6. Source installs
+## 7. Source installs
 
 ```bash
 git pull

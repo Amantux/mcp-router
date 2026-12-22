@@ -16,6 +16,10 @@ dependencies = [
   "prometheus-client==0.24.1",
   "structlog==26.1.0",
   "jsonschema==4.26.0",
+  # Fernet (credentials at rest): encrypts the stored stdio server env values
+  # (mcprouter.secrets). Only transitive so far (via pyjwt under mcp); declared
+  # directly so a resolver change cannot silently drop it.
+  "cryptography==50.0.2",
   # SKILL.md frontmatter (wave-4 skills); only yaml.safe_load is used.
   "pyyaml==6.0.3",
   # Imported directly by mcpclient for transport-error mapping (transitive via

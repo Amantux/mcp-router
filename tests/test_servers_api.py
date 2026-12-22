@@ -8,6 +8,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
+from cryptography.fernet import Fernet
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session, sessionmaker
@@ -17,6 +18,7 @@ from testbed.harness import InprocFleet, stdio_command_for_index, stdio_env
 from mcprouter.api.app import create_app
 from mcprouter.discovery import DiscoveryService
 from mcprouter.models import ExecutionRecord, PolicyRule
+from mcprouter.secrets import configure_key
 from mcprouter.settings import Settings
 
 from .conftest import TEST_DB_URL, requires_db
@@ -26,8 +28,22 @@ SECRET = "sk-live-TOPSECRET-42"
 SF = sessionmaker[Session]
 
 
+# The app encrypts stored credentials when it has a key (create_app wires
+# Settings.secrets_key into the process slot); the tests below store real env
+# values, so they boot keyed. Keyless refusal is covered by
+# test_credentials_encryption.py.
+_KEY = Fernet.generate_key().decode("ascii")
+
+
+@pytest.fixture(autouse=True)
+def _reset_key_slot() -> Iterator[None]:
+    """The key slot is process state: never leak it to other test modules."""
+    yield
+    configure_key(None)
+
+
 def _app(fleet: InprocFleet | None = None) -> FastAPI:
-    app = create_app(Settings(database_url=TEST_DB_URL), env={})  # includes the router
+    app = create_app(Settings(database_url=TEST_DB_URL, secrets_key=_KEY), env={})  # + router
     if fleet is not None:
         app.state.discovery = DiscoveryService(
             app.state.session_factory, connector_factory=fleet.factory

@@ -18,6 +18,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 
 from mcprouter.registry.errors import RegistryError
+from mcprouter.secrets import SecretsError
 
 API_PREFIX = "/api/"
 MAX_ERRORS = 20
@@ -41,9 +42,24 @@ async def curated_validation_error(request: Request, exc: Exception) -> Response
     return JSONResponse(status_code=422, content={"detail": detail})
 
 
+async def curated_secrets_error(request: Request, exc: Exception) -> Response:
+    """409 for credential read/write failures (wrong or missing key).
+
+    ``mcprouter.secrets`` guarantees the message is curated — it names the
+    variable to set (MCPR_SECRETS_KEY) and never carries key material, env
+    values or library internals — so it is safe to return as-is instead of a
+    generic 500. Surfaces from servers create/import/refresh and tool
+    execution whenever stored credentials cannot be read or written under
+    the configured key."""
+    if not isinstance(exc, SecretsError):  # pragma: no cover - registration guard
+        raise exc
+    return JSONResponse(status_code=409, content={"detail": str(exc)[:MAX_MSG]})
+
+
 def install_error_handlers(app: FastAPI) -> None:
     """Register app-wide exception handlers (idempotent)."""
     app.add_exception_handler(RequestValidationError, curated_validation_error)
+    app.add_exception_handler(SecretsError, curated_secrets_error)
 
 
 @contextmanager

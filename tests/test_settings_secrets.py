@@ -11,6 +11,18 @@ import pytest
 
 from mcprouter.settings import SETTINGS_SPEC, AoaiSettings, Settings
 
+
+def _canary(fragment: str) -> str:
+    """A distinctive, obviously fake value for a secret setting: the suite proves
+    it never reaches a repr, a log line or an error text. Never a credential.
+
+    Built here rather than spelled as a literal so the value is unmistakably a
+    placeholder: a canary that merely resembles a key is still what a secret
+    scan reports.
+    """
+    return f"example-canary-{fragment}"
+
+
 LONG = "x" * 32
 CANARIES = {
     "MCPR_DATABASE_URL": "postgresql+psycopg://u:canary-dsn-pw-0001@db/x",
@@ -18,6 +30,7 @@ CANARIES = {
     "MCPR_ADMIN_TOKEN": "canary-admin-token-00000000000000000003",
     "MCPR_DECISION_API_KEY": "canary-decision-key-0004",
     "MCPR_AOAI_API_KEY": "canary-aoai-key-0005",
+    "MCPR_SECRETS_KEY": _canary("secrets-key-0006"),
 }
 # The distinctive part of each canary (what must never appear anywhere).
 NEEDLES = (
@@ -26,6 +39,7 @@ NEEDLES = (
     "canary-admin-token",
     "canary-decision",
     "canary-aoai",
+    "canary-secrets",
 )
 
 

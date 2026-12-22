@@ -7,6 +7,19 @@ Upgrade steps: [docs/upgrade.md](docs/upgrade.md).
 
 ## [Unreleased]
 
+### Added
+
+- At-rest encryption for stdio server credentials: `MCPR_SECRETS_KEY` (or
+  `MCPR_SECRETS_KEY_FILE`) encrypts the `env` values in
+  `mcp_server_credentials` with Fernet. Upgrading never encrypts anything
+  automatically and boot stays key-optional; the new
+  `python -m mcprouter.secrets` CLI (`status`, `encrypt`, `rollback`) rolls
+  existing rows over and back. Steps: [docs/upgrade.md](docs/upgrade.md).
+
+### Config
+
+- New: `MCPR_SECRETS_KEY`, `MCPR_SECRETS_KEY_FILE` in `.env.example`.
+
 ## [0.6.0] - 2026-10-09
 
 Wave 6: security posture, full-surface test coverage with meta-tests, Alembic baseline, CI restructure.
