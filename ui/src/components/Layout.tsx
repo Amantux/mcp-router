@@ -18,6 +18,7 @@ import {
   PersonClockRegular,
   DataBarVerticalRegular,
   RocketRegular,
+  ArrowDownloadRegular,
 } from "@fluentui/react-icons";
 import type { ReactNode } from "react";
 import { NotificationStack } from "./Notifications";
@@ -39,6 +40,7 @@ export const NAV: { to: string; label: string; icon: ReactNode }[] = [
   { to: "/analytics", label: "Analytics", icon: <DataBarVerticalRegular /> },
   { to: "/executions", label: "Execution history", icon: <HistoryRegular /> },
   { to: "/health", label: "Models & health", icon: <HeartPulseRegular /> },
+  { to: "/backup", label: "Backup & restore", icon: <ArrowDownloadRegular /> },
 ];
 
 const useStyles = makeStyles({

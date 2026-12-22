@@ -64,6 +64,7 @@ import type {
   ToolDetail,
   ToolQuery,
   JsonObject,
+  ImportReport,
 } from "./types";
 import { bearerFor, effectiveIdentity, noteResponse, setAgentId, type Identity } from "./auth";
 
@@ -854,5 +855,23 @@ export function importServers(config: unknown): Promise<unknown> {
 export async function postRouteFeedback(requestId: string, items: FeedbackItem[]): Promise<FeedbackResult> {
   return request<FeedbackResult>("POST", `${API_BASE}/route/${encodeURIComponent(requestId)}/feedback`, {
     body: { items } as unknown as JsonObject,
+  });
+}
+
+// ---- config transfer (idea 351): the secret-free snapshot an operator keeps ----
+/** GET /config/export: the versioned document as a download (JSON, never HTML). */
+export async function exportConfig(): Promise<Blob> {
+  return (await requestRaw(`${API_BASE}/config/export`)).blob();
+}
+
+/**
+ * POST /config/import?dryRun=&onConflict= with the exported document verbatim.
+ * Dry run (the default) only reports; an apply creates what is missing. A 409
+ * (onConflict=abort with conflicts) and a 422 (unreadable document) throw ApiError.
+ */
+export function importConfig(doc: unknown, opts: { dryRun: boolean; onConflict?: "abort" | "skip" }): Promise<ImportReport> {
+  return request("POST", `${API_BASE}/config/import`, {
+    body: doc,
+    query: { dryRun: opts.dryRun, onConflict: opts.onConflict },
   });
 }

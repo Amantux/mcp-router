@@ -13,6 +13,8 @@ from mcprouter.inference.engine import DECISION_BACKENDS, EMBEDDING_BACKENDS, In
 from mcprouter.inference.validation import ValidatedDecisionModel
 from mcprouter.settings import Settings
 
+from .conftest import requires_db
+
 KEY = "sk-a"  # short, substring-prone: appears inside many words if leaked naively
 URL = "https://edge.example.com:9443/secret/path/v1/decisions?token=qq"
 
@@ -54,6 +56,7 @@ def test_aoai_misconfig_degrades_without_secrets(monkeypatch: pytest.MonkeyPatch
     assert "super-secret-aoai" not in h and "169.254" not in h and "Traceback" not in h
 
 
+@requires_db  # create_app() runs the migrations
 def test_health_exposes_host_only_never_key_or_url() -> None:
     s = _s(decision_backend="remote", decision_endpoint=URL, decision_api_key=KEY)
     with TestClient(create_app(s, env={"MCPR_ADMIN_TOKEN": "admintok-123456789"})) as c:

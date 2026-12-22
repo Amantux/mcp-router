@@ -793,3 +793,38 @@ export interface SkillActivation {
   resources: { path: string; size: number; kind: string }[];
   recordId: string | null;
 }
+
+// ------------------------------------------------------- config transfer
+// GET /config/export and POST /config/import (api/routes_config.py). The report is
+// also the 409 body, so a refused apply still shows what conflicted.
+export type ImportKind = "server" | "skillSource" | "policyRule" | "principal" | "reviewedTool";
+export type ImportAction = "create" | "update" | "skip" | "conflict";
+/** One document object and what the dry run would do (or the apply did) to it. */
+export interface ImportDecision {
+  kind: ImportKind;
+  key: string;
+  action: ImportAction;
+  reason?: string | null;
+  /** The fields that differ from the existing object (conflict/update only). */
+  fields?: string[];
+}
+export interface ImportCounts {
+  create: number;
+  update: number;
+  skip: number;
+  conflict: number;
+}
+/** A server whose credentials only the operator can supply; the file never carries them. */
+export interface CredentialsMissing {
+  server: string;
+  envNames: string[];
+  reason: string;
+}
+export interface ImportReport {
+  schemaVersion: 1;
+  dryRun: boolean;
+  onConflict: "abort" | "skip";
+  decisions: ImportDecision[];
+  counts: ImportCounts;
+  credentialsMissing: CredentialsMissing[];
+}

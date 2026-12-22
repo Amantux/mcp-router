@@ -1037,6 +1037,95 @@
         }
       }
     },
+    "/api/v1/config/export": {
+      "get": {
+        "tags": [
+          "config"
+        ],
+        "summary": "Export Config",
+        "description": "Export the versioned, secret-free configuration document.\n\nServers, skill sources, policy rules and principals, with credential-shaped\nvalues replaced (endpoints redacted, env var NAMES only, stdio arguments\nredacted) and rules referencing their target by name. Two exports of\nunchanged configuration differ only in `exportedAt`.",
+        "operationId": "export_config_api_v1_config_export_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConfigDocument"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/config/import": {
+      "post": {
+        "tags": [
+          "config"
+        ],
+        "summary": "Import Config",
+        "description": "Import a configuration document: dry run by default, create-only apply.\n\nThe body is the export document verbatim. A dry run only reads and reports\nwhat it would do. An apply creates what is missing (and restores reviewed\ntool classifications) in one transaction; a conflict refuses the whole\ndocument under `onConflict=abort` (409, same report body) and is left in the\nreport under `onConflict=skip`. Never writes a credential or creates an\nagent: `credentialsMissing` names the values only the operator can supply.",
+        "operationId": "import_config_api_v1_config_import_post",
+        "parameters": [
+          {
+            "name": "dryRun",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": true,
+              "title": "Dryrun"
+            }
+          },
+          {
+            "name": "onConflict",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "abort",
+                "skip"
+              ],
+              "type": "string",
+              "default": "abort",
+              "title": "Onconflict"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConfigDocument"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportReport"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "conflicts under onConflict=abort; the body is the report"
+          },
+          "422": {
+            "description": "the document is malformed or names nothing it can restore"
+          },
+          "500": {
+            "description": "the apply failed and was rolled back"
+          }
+        }
+      }
+    },
     "/api/v1/route": {
       "post": {
         "tags": [
@@ -4077,6 +4166,384 @@
         ],
         "title": "ConcurrencyHealth"
       },
+      "ConfigDocument": {
+        "properties": {
+          "schemaVersion": {
+            "type": "integer",
+            "const": 1,
+            "title": "Schemaversion"
+          },
+          "exportedAt": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Exportedat"
+          },
+          "servers": {
+            "items": {
+              "$ref": "#/components/schemas/ConfigServer"
+            },
+            "type": "array",
+            "title": "Servers"
+          },
+          "skillSources": {
+            "items": {
+              "$ref": "#/components/schemas/ConfigSkillSource"
+            },
+            "type": "array",
+            "title": "Skillsources"
+          },
+          "policyRules": {
+            "items": {
+              "$ref": "#/components/schemas/ConfigPolicyRule"
+            },
+            "type": "array",
+            "title": "Policyrules"
+          },
+          "principals": {
+            "items": {
+              "$ref": "#/components/schemas/ConfigPrincipal"
+            },
+            "type": "array",
+            "title": "Principals"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "schemaVersion",
+          "exportedAt",
+          "servers",
+          "skillSources",
+          "policyRules",
+          "principals"
+        ],
+        "title": "ConfigDocument",
+        "description": "The whole document. ``schemaVersion`` is the contract for the reader: it is\nREQUIRED here, so a document without one is rejected instead of assumed."
+      },
+      "ConfigPolicyRule": {
+        "properties": {
+          "agentId": {
+            "type": "string",
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Agentid"
+          },
+          "resourceKind": {
+            "type": "string",
+            "title": "Resourcekind"
+          },
+          "server": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Server"
+          },
+          "skillSource": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Skillsource"
+          },
+          "toolName": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Toolname"
+          },
+          "maxOperation": {
+            "type": "string",
+            "title": "Maxoperation"
+          },
+          "requiresApproval": {
+            "type": "boolean",
+            "title": "Requiresapproval"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "agentId",
+          "resourceKind",
+          "server",
+          "skillSource",
+          "maxOperation",
+          "requiresApproval"
+        ],
+        "title": "ConfigPolicyRule",
+        "description": "One allow rule, targeting its server/skill source by NAME.\n\n``server`` is set for ``resourceKind: tool`` and ``skillSource`` for ``skill``\n(the other is null); a null target means \"any\", as in the rule table."
+      },
+      "ConfigPrincipal": {
+        "properties": {
+          "agentId": {
+            "type": "string",
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Agentid"
+          },
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled"
+          },
+          "maxTools": {
+            "type": "integer",
+            "title": "Maxtools"
+          },
+          "maxServers": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Maxservers"
+          },
+          "maxSkills": {
+            "type": "integer",
+            "title": "Maxskills"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "agentId",
+          "enabled",
+          "maxTools",
+          "maxServers",
+          "maxSkills"
+        ],
+        "title": "ConfigPrincipal",
+        "description": "One agent identity: its limits and enablement, never its id or key hash."
+      },
+      "ConfigReviewedTool": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Name"
+          },
+          "domain": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Domain"
+          },
+          "operation": {
+            "type": "string",
+            "title": "Operation"
+          },
+          "capabilities": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Capabilities"
+          },
+          "tags": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Tags"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "name",
+          "domain",
+          "operation",
+          "capabilities",
+          "tags"
+        ],
+        "title": "ConfigReviewedTool",
+        "description": "One tool of a server whose classification a human has reviewed."
+      },
+      "ConfigServer": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Name"
+          },
+          "transport": {
+            "type": "string",
+            "title": "Transport"
+          },
+          "endpoint": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Endpoint"
+          },
+          "endpointRedacted": {
+            "type": "boolean",
+            "title": "Endpointredacted"
+          },
+          "stdioCommand": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stdiocommand"
+          },
+          "commandRedacted": {
+            "type": "boolean",
+            "title": "Commandredacted"
+          },
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled"
+          },
+          "envNames": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Envnames"
+          },
+          "reviewedTools": {
+            "items": {
+              "$ref": "#/components/schemas/ConfigReviewedTool"
+            },
+            "type": "array",
+            "title": "Reviewedtools"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "name",
+          "transport",
+          "endpoint",
+          "endpointRedacted",
+          "stdioCommand",
+          "commandRedacted",
+          "enabled",
+          "envNames",
+          "reviewedTools"
+        ],
+        "title": "ConfigServer",
+        "description": "One MCP server. ``endpoint``/``stdioCommand`` are the visible forms (one of\nthem is null, by transport) and the ``*Redacted`` flags say whether anything\nwas withheld from it; ``envNames`` is variable NAMES only."
+      },
+      "ConfigSkillSource": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Name"
+          },
+          "kind": {
+            "type": "string",
+            "title": "Kind"
+          },
+          "location": {
+            "type": "string",
+            "title": "Location"
+          },
+          "locationRedacted": {
+            "type": "boolean",
+            "title": "Locationredacted"
+          },
+          "gitRef": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gitref"
+          },
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled"
+          },
+          "syncIntervalS": {
+            "type": "integer",
+            "title": "Syncintervals"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "name",
+          "kind",
+          "location",
+          "locationRedacted",
+          "gitRef",
+          "enabled",
+          "syncIntervalS"
+        ],
+        "title": "ConfigSkillSource",
+        "description": "One skill source. ``location`` is the visible form (userinfo/query of a git\nURL never shows) and ``locationRedacted`` says whether anything was withheld."
+      },
+      "CredentialGap": {
+        "properties": {
+          "server": {
+            "type": "string",
+            "title": "Server"
+          },
+          "envNames": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Envnames"
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "server",
+          "envNames",
+          "reason"
+        ],
+        "title": "CredentialGap",
+        "description": "A document server whose credentials only the operator can supply."
+      },
       "DedupRunIn": {
         "properties": {
           "threshold": {
@@ -4911,6 +5378,92 @@
         ],
         "title": "IdleUnloadHealth"
       },
+      "ImportCounts": {
+        "properties": {
+          "create": {
+            "type": "integer",
+            "title": "Create"
+          },
+          "update": {
+            "type": "integer",
+            "title": "Update"
+          },
+          "skip": {
+            "type": "integer",
+            "title": "Skip"
+          },
+          "conflict": {
+            "type": "integer",
+            "title": "Conflict"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "create",
+          "update",
+          "skip",
+          "conflict"
+        ],
+        "title": "ImportCounts",
+        "description": "Decisions per action: a caller answers \"would this write?\" cheaply."
+      },
+      "ImportDecision": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "server",
+              "skillSource",
+              "policyRule",
+              "principal",
+              "reviewedTool"
+            ],
+            "title": "Kind"
+          },
+          "key": {
+            "type": "string",
+            "title": "Key"
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "create",
+              "update",
+              "skip",
+              "conflict"
+            ],
+            "title": "Action"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "fields": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Fields"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "key",
+          "action"
+        ],
+        "title": "ImportDecision",
+        "description": "What an import would do (dry run) or did (apply) to one document object."
+      },
       "ImportOut": {
         "properties": {
           "created": {
@@ -4934,6 +5487,56 @@
           "skipped"
         ],
         "title": "ImportOut"
+      },
+      "ImportReport": {
+        "properties": {
+          "schemaVersion": {
+            "type": "integer",
+            "const": 1,
+            "title": "Schemaversion"
+          },
+          "dryRun": {
+            "type": "boolean",
+            "title": "Dryrun"
+          },
+          "onConflict": {
+            "type": "string",
+            "enum": [
+              "abort",
+              "skip"
+            ],
+            "title": "Onconflict"
+          },
+          "decisions": {
+            "items": {
+              "$ref": "#/components/schemas/ImportDecision"
+            },
+            "type": "array",
+            "title": "Decisions"
+          },
+          "counts": {
+            "$ref": "#/components/schemas/ImportCounts"
+          },
+          "credentialsMissing": {
+            "items": {
+              "$ref": "#/components/schemas/CredentialGap"
+            },
+            "type": "array",
+            "title": "Credentialsmissing"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "schemaVersion",
+          "dryRun",
+          "onConflict",
+          "decisions",
+          "counts",
+          "credentialsMissing"
+        ],
+        "title": "ImportReport",
+        "description": "The dry-run or apply report. ``dryRun: false`` means the plan was executed."
       },
       "ImportSkip": {
         "properties": {

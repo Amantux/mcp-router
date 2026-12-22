@@ -16,7 +16,8 @@ Rules
   6  documented defaults (tables, ``(default)`` rows, prose) equal the code
   7  docs/reference/configuration.md == a fresh render (generated-docs drift)
   8  ``METHOD /api/v1/...`` mentions exist in the OpenAPI route set
-  9  ``python -m <module> --flag`` examples: every flag is in ``--help``
+  9  ``python -m <module> --flag`` examples: every flag is in ``--help`` (or, for
+     a command with subcommands, in that subcommand's ``--help``)
   10 Dockerfile ``NODE_VERSION`` is on the ``.nvmrc`` release line (``22`` -> ``22.x.y``)
 """
 
@@ -408,9 +409,10 @@ def documented_cli(root: Path) -> dict[str, set[str]]:
     return found
 
 
-def help_text(module: str) -> str | None:
+def help_text(module: str, *args: str) -> str | None:
+    """``python -m module ARGS --help``, or None when that exits non-zero."""
     proc = subprocess.run(
-        [sys.executable, "-m", module, "--help"],
+        [sys.executable, "-m", module, *args, "--help"],
         cwd=REPO,
         capture_output=True,
         text=True,
@@ -420,6 +422,19 @@ def help_text(module: str) -> str | None:
     return proc.stdout if proc.returncode == 0 else None
 
 
+#: The subcommand list argparse prints under ``positional arguments``: ``{export,import}``.
+_SUBCOMMANDS = re.compile(r"^\s*\{([\w,-]+)\}\s*$", re.M)
+
+
+def subcommand_help(module: str, out: str) -> list[str]:
+    """Each subcommand's own ``--help``: its flags never appear in the module's."""
+    m = _SUBCOMMANDS.search(out)
+    if m is None:
+        return []
+    helps = (help_text(module, name.strip()) for name in m.group(1).split(","))
+    return [text for text in helps if text is not None]
+
+
 def check_cli(documented: dict[str, set[str]]) -> list[str]:
     problems = []
     for module, flags in sorted(documented.items()):
@@ -427,8 +442,14 @@ def check_cli(documented: dict[str, set[str]]) -> list[str]:
         if out is None:
             problems.append(f"python -m {module} --help fails")
             continue
+        sub = subcommand_help(module, out)
+
+        def documented_flag(flag: str) -> bool:
+            pattern = rf"(?<![\w-]){re.escape(flag)}(?![\w-])"
+            return bool(re.search(pattern, out)) or any(re.search(pattern, text) for text in sub)
+
         for flag in sorted(flags - {"--help"}):
-            if not re.search(rf"(?<![\w-]){re.escape(flag)}(?![\w-])", out):
+            if not documented_flag(flag):
                 problems.append(f"python -m {module}: documented {flag} is not in --help")
     return problems
 
@@ -631,6 +652,21 @@ def test_mutation_rule9_unknown_cli_flag(tmp_path: Path) -> None:
     assert documented == {"testbed.serve": {"--servers", "--no-such-flag"}}
     assert check_cli(documented) == [
         "python -m testbed.serve: documented --no-such-flag is not in --help"
+    ]
+
+
+def test_mutation_rule9_subcommand_flag(tmp_path: Path) -> None:
+    """A subcommand's flags are in the subcommand's help, not the module's: both
+    a real one (``--apply``) and a phantom one must land where they belong."""
+    _write(
+        tmp_path,
+        "docs/cli.md",
+        "```bash\n.venv/bin/python -m mcprouter.config_transfer import doc.json --apply --nope\n```\n",
+    )
+    documented = documented_cli(tmp_path)
+    assert documented == {"mcprouter.config_transfer": {"--apply", "--nope"}}
+    assert check_cli(documented) == [
+        "python -m mcprouter.config_transfer: documented --nope is not in --help"
     ]
 
 

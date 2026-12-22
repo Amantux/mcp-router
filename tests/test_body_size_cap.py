@@ -10,6 +10,8 @@ from starlette.types import Message, Receive, Scope, Send
 from mcprouter.api import routes_decision
 from tests.support.edge_app import PATH, edge_client
 
+from .conftest import requires_db
+
 MIB = 1024 * 1024
 
 
@@ -20,6 +22,7 @@ def parse_spy(monkeypatch: pytest.MonkeyPatch) -> list[object]:
     return calls
 
 
+@requires_db  # the real app (create_app) runs the migrations before the cap
 def test_oversized_content_length_is_413_without_auth(parse_spy: list[object]) -> None:
     with edge_client() as (_, client):
         r = client.post(
@@ -30,6 +33,7 @@ def test_oversized_content_length_is_413_without_auth(parse_spy: list[object]) -
     assert parse_spy == []
 
 
+@requires_db
 def test_oversized_chunked_body_is_413(parse_spy: list[object]) -> None:
     def chunks() -> Iterator[bytes]:
         for _ in range(20):
@@ -41,6 +45,7 @@ def test_oversized_chunked_body_is_413(parse_spy: list[object]) -> None:
     assert parse_spy == []
 
 
+@requires_db
 def test_small_body_still_reaches_the_app() -> None:
     with edge_client() as (_, client):
         assert client.post(PATH, json={"state": "s", "questions": {}}).status_code == 401
