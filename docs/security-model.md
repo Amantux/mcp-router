@@ -225,9 +225,32 @@ Reviewed for 0.6.0.
 - **First principal**: in dev mode with no admin token,
   `POST /api/v1/principals` answers 409, because creating an agent would end
   dev mode and leave no admin credential.
-- **Secrets at rest**: agent keys are hashed; the `env` of stdio servers is
-  stored in plaintext JSON (`mcp_server_credentials`), never returned or
-  logged. Protect the database and its backups.
+- **Secrets at rest**: agent keys are hashed; the `env` values of stdio
+  servers (`mcp_server_credentials`) are encrypted with Fernet when
+  `MCPR_SECRETS_KEY` is set and never returned or logged either way.
+  - **The envelope**: with the key configured, every stored credential value
+    is written as `env:1:<kid>:<token>` — a Fernet token prefixed with the id
+    of the key that encrypted it. `kid` is the first 8 hex chars of SHA-256
+    over the decoded key bytes: a fingerprint that identifies the key without
+    revealing it, and **not a secret**. Without a key (or for legacy rows not
+    yet re-written) the values are plaintext JSON, and an unkeyed boot logs
+    one warning.
+  - **What is encrypted**: only the credential values in
+    `mcp_server_credentials.env`. **What is not**: skill bodies, every other
+    column of every table, and the key itself (it lives in the environment or
+    a mounted file, never in the database).
+  - **Rotation**: set the new key as `MCPR_SECRETS_KEY`, list the old one(s)
+    in `MCPR_SECRETS_OLD_KEYS` (decrypt-only), restart, then run
+    `python -m mcprouter.migrate reencrypt` to re-wrap every row under the
+    new key; the runbook is in
+    [upgrade.md](upgrade.md#7-rotating-the-credential-key).
+  - **Visibility**: `/readyz` reports `secrets_at_rest` as `plaintext` or
+    `encrypted`, so a deployment that stores credentials in plaintext is
+    visible without inspecting the database.
+  - Encryption hides the values from anyone holding only the database or a
+    backup; it does not replace access control over the database itself, and
+    the key must be backed up separately (see
+    [deploy.md](deploy.md#backups-and-the-secrets-key)).
 
 **Known limitations (accepted, flagged)**
 

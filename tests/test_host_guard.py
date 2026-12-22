@@ -5,13 +5,22 @@ tests/support/settings.py; these tests send a foreign Host explicitly."""
 
 from __future__ import annotations
 
+import logging
+import uuid
 from collections.abc import Iterator
 
 import pytest
+from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session, sessionmaker
 
+from mcprouter import secrets_at_rest
 from mcprouter.api import hardening
 from mcprouter.api.app import create_app
+from mcprouter.discovery.registry import ServerRegistration, register_server, target_for
+from mcprouter.models import MCPServerRecord, ServerCredentialRecord
+from mcprouter.secrets_at_rest import kid_for
 from mcprouter.settings import Settings
 from tests.conftest import TEST_DB_URL, requires_db
 
@@ -190,7 +199,13 @@ def test_healthz_db_down_is_curated_503(
 def test_readyz_ready_and_minimal(client: TestClient) -> None:
     r = client.get("/readyz")
     assert r.status_code == 200
-    assert r.json() == {"status": "ready", "db": "ok", "engineLoaded": True, "degraded": False}
+    assert r.json() == {
+        "status": "ready",
+        "db": "ok",
+        "engineLoaded": True,
+        "degraded": False,
+        "secrets_at_rest": "plaintext",  # the fixture Settings carry no key
+    }
 
 
 def test_readyz_degraded_when_laya_requested_but_absent(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -200,3 +215,116 @@ def test_readyz_degraded_when_laya_requested_but_absent(monkeypatch: pytest.Monk
     with _client(decision_backend="laya") as c:
         body = c.get("/readyz").json()
     assert body["status"] == "degraded" and body["degraded"] is True
+    assert body["secrets_at_rest"] == "plaintext"
+
+
+# --- credential-at-rest wiring: codec at startup, mode on /readyz -------------
+
+NO_KEY_WARNING = (
+    "MCPR_SECRETS_KEY is not set: stdio server credentials are stored in plaintext at rest"
+)
+MALFORMED_KEY_MSG = (
+    "MCPR_SECRETS_KEY is not a valid Fernet key (expected urlsafe-base64 of 32 bytes)"
+)
+
+
+@pytest.fixture(autouse=True)
+def _reset_codec() -> Iterator[None]:
+    """create_app configures the process-wide codec; a keyed test here must
+    never leak its codec into the next test (or module)."""
+    secrets_at_rest.reset()
+    yield
+    secrets_at_rest.reset()
+
+
+def _key_env(monkeypatch: pytest.MonkeyPatch) -> str:
+    """Point the environment at a fresh Fernet key (settings come from env:
+    create_app() with no Settings argument)."""
+    key = Fernet.generate_key().decode()
+    monkeypatch.setenv("MCPR_SECRETS_KEY", key)
+    monkeypatch.delenv("MCPR_SECRETS_KEY_FILE", raising=False)  # the _FILE variant wins
+    monkeypatch.setenv("MCPR_DATABASE_URL", TEST_DB_URL)
+    return key
+
+
+def test_boot_without_a_key_warns_exactly_once(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.delenv("MCPR_SECRETS_KEY", raising=False)
+    monkeypatch.delenv("MCPR_SECRETS_KEY_FILE", raising=False)
+    monkeypatch.setenv("MCPR_DATABASE_URL", TEST_DB_URL)
+    with caplog.at_level(logging.WARNING):
+        with TestClient(create_app(env={"MCPR_ADMIN_TOKEN": ADMIN})) as c:
+            body = c.get("/readyz").json()
+    assert body["secrets_at_rest"] == "plaintext"
+    hits = [
+        r
+        for r in caplog.records
+        if r.levelno == logging.WARNING and "MCPR_SECRETS_KEY" in r.getMessage()
+    ]
+    assert len(hits) == 1  # one line per boot: nothing else in the process says it
+    assert hits[0].getMessage() == NO_KEY_WARNING  # fixed text: no values, no key ids
+
+
+def test_keyed_boot_reports_encrypted_and_warns_nothing(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    _key_env(monkeypatch)
+    with caplog.at_level(logging.WARNING):
+        with TestClient(create_app(env={"MCPR_ADMIN_TOKEN": ADMIN})) as c:
+            body = c.get("/readyz").json()
+    assert body["status"] == "ready"
+    assert body["secrets_at_rest"] == "encrypted"
+    assert not [r for r in caplog.records if "MCPR_SECRETS_KEY" in r.getMessage()]
+
+
+def test_keyed_boot_end_to_end_read_returns_plaintext(
+    monkeypatch: pytest.MonkeyPatch, db: sessionmaker[Session]
+) -> None:
+    """A keyed boot stores envelopes and `target_for` hands connectors the
+    plaintext back — the whole at-rest path through the real app factory."""
+    key = _key_env(monkeypatch)
+    plain = {"GITHUB_TOKEN": "placeholder-boot-token"}
+    with TestClient(create_app(env={"MCPR_ADMIN_TOKEN": ADMIN})) as c:
+        factory = c.app.state.session_factory  # type: ignore[attr-defined]
+        with factory() as s, s.begin():
+            rec = register_server(
+                s,
+                ServerRegistration(
+                    name=f"boot-keyed-{uuid.uuid4().hex[:8]}",
+                    transport="stdio",
+                    command=("npx", "some-server"),
+                    env=dict(plain),
+                ),
+            )
+            server_id = rec.id
+        with factory() as s:
+            raw = s.get(ServerCredentialRecord, server_id)
+            assert raw is not None
+            assert raw.env["GITHUB_TOKEN"].startswith(f"env:1:{kid_for(key)}:")
+            server = s.get(MCPServerRecord, server_id)
+            assert server is not None
+            target = target_for(s, server)
+    assert target.env == plain
+
+
+def test_malformed_key_aborts_boot_writing_nothing(
+    monkeypatch: pytest.MonkeyPatch, db: sessionmaker[Session]
+) -> None:
+    """Settings.from_env() rejects the key before any engine exists: the
+    ValueError names the variable, carries no key material, and the
+    credentials table is untouched."""
+    bad = "definitely-not-a-fernet-key"
+    monkeypatch.setenv("MCPR_SECRETS_KEY", bad)
+    monkeypatch.delenv("MCPR_SECRETS_KEY_FILE", raising=False)
+    monkeypatch.setenv("MCPR_DATABASE_URL", TEST_DB_URL)
+    with db() as s:
+        before = s.scalar(select(func.count()).select_from(ServerCredentialRecord))
+    with pytest.raises(ValueError) as ei:
+        create_app(env={"MCPR_ADMIN_TOKEN": ADMIN})
+    msg = str(ei.value)
+    assert msg == MALFORMED_KEY_MSG  # names MCPR_SECRETS_KEY, never the key
+    assert bad not in msg
+    with db() as s:
+        after = s.scalar(select(func.count()).select_from(ServerCredentialRecord))
+    assert after == before

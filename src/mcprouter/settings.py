@@ -11,6 +11,8 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, fields
 from typing import Any
 
+from cryptography.fernet import Fernet
+
 
 @dataclass(frozen=True)
 class Settings:
@@ -24,6 +26,11 @@ class Settings:
     # warning); without MCPR_ADMIN_TOKEN the container binds loopback only
     # (entrypoint_plan).
     agent_keys: str = field(default="", repr=False)
+    # Credential-at-rest encryption (Fernet). `secrets_key` is the active key;
+    # `secrets_old_keys` are previous keys still accepted for decryption while
+    # rotating. None/() = encryption not configured.
+    secrets_key: str | None = field(default=None, repr=False)
+    secrets_old_keys: tuple[str, ...] = field(default=(), repr=False)
     # Inference
     embedding_backend: str = "hash"  # hash | bge | aoai  (bge needs the [inference] extra)
     embedding_model_id: str = "BAAI/bge-small-en-v1.5"
@@ -210,6 +217,20 @@ def _printable_key(key: str, name: str) -> str:
 _MAX_KEY_FILE_BYTES = 64 * 1024
 
 
+def _fernet_key(key: str, name: str) -> str:
+    """A credential-at-rest key must be a Fernet key: urlsafe-base64 of exactly
+    32 bytes. Fernet is the oracle; the message names the variable, never the
+    key, and does not chain the underlying crypto error (which can echo key
+    material)."""
+    try:
+        Fernet(key)
+    except (ValueError, TypeError):
+        raise ValueError(
+            f"{name} is not a valid Fernet key (expected urlsafe-base64 of 32 bytes)"
+        ) from None
+    return key
+
+
 # --- settings registry (P-105) -----------------------------------------------
 # SETTINGS_SPEC is the ONE declaration of every MCPR_* variable `Settings`
 # reads: `from_env` is driven by it, and scripts/gen_config_docs.py (E7)
@@ -218,7 +239,8 @@ _MAX_KEY_FILE_BYTES = 64 * 1024
 #
 # Shape (plain data, importable without side effects):
 #   env       variable name             name     Settings attribute ("" = none)
-#   type      str|upper|int|float|bool|enum|opt_int|hosts|secret|device
+#   type      str|upper|int|float|bool|enum|opt_int|hosts|secret|fernet_key|
+#             fernet_keys|device|agent_keys
 #   default   the parsed default        doc      one-line operator description
 #   choices   accepted values (enum/device/bool)  lo/hi  inclusive numeric bounds
 #             (secret/agent_keys: lo = minimum key length, env/_FILE path only)
@@ -279,6 +301,20 @@ SETTINGS_SPEC: tuple[SettingSpec, ...] = (
         secret=True,
         file_var=True,
         lo=MIN_KEY_LEN,
+    ),
+    _s(
+        "secrets_key",
+        "fernet_key",
+        "Credential-at-rest Fernet key (unset: credentials stay plaintext).",
+        secret=True,
+        file_var=True,
+    ),
+    _s(
+        "secrets_old_keys",
+        "fernet_keys",
+        "Comma list of previous Fernet keys accepted while rotating.",
+        secret=True,
+        file_var=True,
     ),
     _s(
         "admin_token",
@@ -472,6 +508,17 @@ def _parse(spec: SettingSpec, get: Callable[[str, str], str]) -> Any:
         return value or spec.default
     if spec.type == "agent_keys":
         return _agent_keys(spec, get)
+    if spec.type == "fernet_key":
+        value = _secret(spec.env, get, printable=False)
+        return _fernet_key(value, spec.env) if value else spec.default
+    if spec.type == "fernet_keys":
+        raw = _secret(spec.env, get, printable=False)
+        if not raw:
+            return spec.default
+        keys = tuple(part.strip() for part in raw.split(",") if part.strip())
+        for key in keys:
+            _fernet_key(key, spec.env)
+        return keys
     raw = get(spec.env, "").strip()
     if not raw:
         return spec.default

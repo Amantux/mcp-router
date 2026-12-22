@@ -115,6 +115,13 @@ DOCS: dict[str, str] = {
     "MCPR_AOAI_CHAT_DEPLOYMENT": "Deployment used by `MCPR_DECISION_BACKEND=aoai`.",
     "MCPR_AOAI_EMBEDDING_DEPLOYMENT": "Deployment used by `MCPR_EMBEDDING_BACKEND=aoai`.",
     "MCPR_AOAI_MAX_RETRIES": "Azure OpenAI retries (0 to 10).",
+    "MCPR_SECRETS_KEY": "Credential-at-rest encryption key (Fernet: urlsafe-base64 of "
+    "exactly 32 bytes). Unset: stored credentials stay plaintext. Losing this key makes "
+    "the stored credentials unrecoverable.",
+    "MCPR_SECRETS_KEY_FILE": "File holding `MCPR_SECRETS_KEY`; wins over it.",
+    "MCPR_SECRETS_OLD_KEYS": "Comma list of previous Fernet keys still accepted for "
+    "decryption while rotating `MCPR_SECRETS_KEY`.",
+    "MCPR_SECRETS_OLD_KEYS_FILE": "File holding `MCPR_SECRETS_OLD_KEYS`; wins over it.",
 }
 
 # Read by compose, the entrypoint, the image or the tooling, never by Settings.
@@ -177,6 +184,8 @@ _TYPE_NAMES = {
     "device": "`auto`, `cpu`, `cuda` or `cuda:<index>`",
     "hosts": "comma list",
     "agent_keys": "comma list of `agentId:key`",
+    "fernet_key": "string",
+    "fernet_keys": "comma list",
 }
 
 

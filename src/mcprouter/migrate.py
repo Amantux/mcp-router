@@ -15,10 +15,15 @@
 DDL runs with `lock_timeout` so a migration queued behind a long transaction
 fails loudly instead of stalling every query behind its lock request.
 
-CLI: `python -m mcprouter.migrate {upgrade|downgrade REV|current|heads}`
+CLI: `python -m mcprouter.migrate {upgrade|downgrade REV|current|heads|reencrypt}`
 (reads MCPR_DATABASE_URL like the app). The subcommand is required: a bare
 invocation prints usage and exits 2 instead of writing to whatever database
 MCPR_DATABASE_URL happens to name.
+
+`reencrypt` is the key-rotation path: it re-wraps every credential value under
+the current MCPR_SECRETS_KEY (old keys belong in MCPR_SECRETS_OLD_KEYS) through
+the credentials loader, so the envelope format and the one encrypting write
+path stay in `discovery.credentials`.
 """
 
 from __future__ import annotations
@@ -38,8 +43,9 @@ from alembic.config import Config
 from alembic.runtime.migration import MigrationContext
 from alembic.script import ScriptDirectory
 from alembic.util.exc import CommandError
-from sqlalchemy import Connection, Engine, text
+from sqlalchemy import Connection, Engine, select, text
 from sqlalchemy.exc import DBAPIError
+from sqlalchemy.orm import Session
 
 SCRIPT_LOCATION = str(Path(__file__).resolve().parent / "migrations")
 BASELINE_REVISION = "0001"
@@ -93,6 +99,16 @@ class BaselineDowngradeRefused(RuntimeError):
 
 class MigrationLockTimeout(RuntimeError):
     """Another process held the migration lock for longer than LOCK_WAIT_S."""
+
+
+class SecretsKeyMissing(RuntimeError):
+    """`reencrypt` was asked to run without a configured key; it writes nothing."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "MCPR_SECRETS_KEY is not set; set it (keeping previous keys in "
+            "MCPR_SECRETS_OLD_KEYS) before running reencrypt"
+        )
 
 
 def include_object(
@@ -256,6 +272,58 @@ def downgrade(engine: Engine, target: str) -> str | None:
         return rev
 
 
+#: Credential rows per transaction for `reencrypt`.
+REENCRYPT_BATCH_SIZE = 100
+
+
+def reencrypt(engine: Engine) -> tuple[int, int]:
+    """Re-wrap every stored credential value under the current key.
+
+    Reads and writes through the credentials loader (`get_env`/`set_env`), so
+    the envelope format and the single encrypting write path stay in
+    `discovery.credentials`. It runs under the migration advisory lock: neither
+    a boot-time upgrade nor a second reencrypt can interleave.
+
+    Each batch commits on its own, so a failure (an unknown key id, a damaged
+    token) leaves the batches before it re-encrypted; a re-run skips those and
+    carries on, which also makes a second successful run report zero rows.
+    Returns ``(reencrypted, skipped)``.
+    """
+    from mcprouter.discovery.credentials import get_env, set_env
+    from mcprouter.models import ServerCredentialRecord
+    from mcprouter.secrets_at_rest import configured
+
+    codec = configured()
+    if codec.at_rest != "encrypted":
+        raise SecretsKeyMissing()
+
+    reencrypted = 0
+    skipped = 0
+    with migration_lock(engine), Session(engine) as session:
+        after = ""
+        while True:
+            rows = session.execute(
+                select(ServerCredentialRecord.server_id, ServerCredentialRecord.env)
+                .where(ServerCredentialRecord.server_id > after)
+                .order_by(ServerCredentialRecord.server_id)
+                .limit(REENCRYPT_BATCH_SIZE)
+            ).all()
+            if not rows:
+                break
+            for server_id, raw_env in rows:
+                # The loader decrypts (and raises the curated UnknownSecretsKey
+                # for a foreign kid); needs_reencrypt judges the stored form.
+                decrypted = get_env(session, server_id)
+                if codec.needs_reencrypt(raw_env):
+                    set_env(session, server_id, decrypted)
+                    reencrypted += 1
+                else:
+                    skipped += 1
+            session.commit()  # resumable: a later failure keeps this batch
+            after = rows[-1].server_id
+    return reencrypted, skipped
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="python -m mcprouter.migrate",
@@ -267,12 +335,27 @@ def main(argv: Sequence[str] | None = None) -> int:
     down.add_argument("rev")
     sub.add_parser("current", help="print the database revision")
     sub.add_parser("heads", help="print the newest revision this build ships")
+    sub.add_parser(
+        "reencrypt",
+        help=(
+            "re-wrap every stored credential value under MCPR_SECRETS_KEY; "
+            "add the previous key to MCPR_SECRETS_OLD_KEYS first"
+        ),
+        description=(
+            "Re-encrypt every mcp_server_credentials value under the current "
+            "MCPR_SECRETS_KEY. Rows are committed batch by batch, so rows "
+            "already processed stay re-encrypted if a later row fails (an "
+            "unknown key id, a damaged token): fix the key ring and re-run. A "
+            "re-run skips current rows, so it is idempotent."
+        ),
+    )
     args = parser.parse_args(argv)
     if args.cmd is None:
         # Never default to a write: `upgrade` must be asked for explicitly.
         parser.print_usage(sys.stderr)
         print(
-            "error: a subcommand is required (upgrade, downgrade, current, heads)", file=sys.stderr
+            "error: a subcommand is required (upgrade, downgrade, current, heads, reencrypt)",
+            file=sys.stderr,
         )
         return 2
     cmd = args.cmd
@@ -280,10 +363,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(head_revision())
         return 0
 
+    from mcprouter import secrets_at_rest
     from mcprouter.db import make_engine
+    from mcprouter.secrets_at_rest import Codec, UnknownSecretsKey
     from mcprouter.settings import Settings
 
-    engine = make_engine(Settings.from_env())
+    settings = Settings.from_env()
+    engine = make_engine(settings)
     try:
         if cmd == "upgrade":
             upgrade_to_head(engine)
@@ -291,6 +377,12 @@ def main(argv: Sequence[str] | None = None) -> int:
                 print(current_revision(conn))
         elif cmd == "downgrade":
             print(downgrade(engine, args.rev))
+        elif cmd == "reencrypt":
+            # The composition root installs the codec; the loader (get_env /
+            # set_env) only ever reads the process-wide one.
+            secrets_at_rest.configure(Codec.from_settings(settings))
+            reencrypted, skipped = reencrypt(engine)
+            print(f"reencrypted {reencrypted} rows, skipped {skipped}")
         else:
             with engine.connect() as conn:
                 print(current_revision(conn) or "(none)")
@@ -298,6 +390,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         SchemaVersionError,
         MigrationLockTimeout,
         BaselineDowngradeRefused,
+        SecretsKeyMissing,
+        UnknownSecretsKey,
         CommandError,
     ) as exc:
         print(f"FATAL: {exc}", file=sys.stderr)

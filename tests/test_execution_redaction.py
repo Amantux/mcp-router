@@ -136,6 +136,8 @@ def test_scrub_log_also_redacts() -> None:
     ids=["run", "kv-prefix", "userinfo", "bearer", "colons", "dashes"],
 )
 def test_no_catastrophic_backtracking(evil: str) -> None:
-    start = time.perf_counter()
+    # CPU time, not wall time: the budget bounds backtracking work, and a
+    # shared or oversubscribed runner must not turn a linear scan into a fail.
+    start = time.thread_time()
     redact(evil)
-    assert time.perf_counter() - start < 1.5
+    assert time.thread_time() - start < 1.5

@@ -78,6 +78,12 @@ From 0.6.0 the schema is versioned with Alembic.
 - **One step back is supported from revision `0002` on**: run
   `python -m mcprouter.migrate downgrade -1` with the *newer* image, then
   deploy the older image.
+- **From revision `0003`** (credential-at-rest encryption), the one-step
+  downgrade (equivalent to `alembic downgrade 0002`) decrypts the stored
+  stdio credentials back to plaintext, so an image that predates the
+  encryption can read them again. It needs the key that is configured **at
+  that time** (`MCPR_SECRETS_KEY` / `MCPR_SECRETS_OLD_KEYS`); without a key
+  it logs a single line and leaves every row exactly as it is.
 - **An older image refuses a newer database.** If the database is at a
   revision the image does not know, startup fails with
   `database schema is newer than this build`. This is deliberate: an old build
@@ -108,3 +114,52 @@ cd ui && npm ci && npm run build && cd ..
 ```
 
 Then restart the server. The restart applies migrations as above.
+
+## 7. Rotating the credential key
+
+When `MCPR_SECRETS_KEY` encrypts the stdio server credentials at rest
+(revision `0003`), rotate the key on a schedule or after any suspected
+exposure. Rotation is online: old rows stay decryptable throughout, because
+`MCPR_SECRETS_OLD_KEYS` keeps previous keys in the ring for decryption only,
+and `reencrypt` re-wraps everything under the current key.
+
+1. **Mint a new Fernet key** (urlsafe-base64 of exactly 32 bytes):
+
+   ```bash
+   python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+   ```
+
+2. **Set both keys and restart.** `MCPR_SECRETS_KEY` = the new key,
+   `MCPR_SECRETS_OLD_KEYS` = the key it replaces (a comma list for more).
+   Then `docker compose up -d` (source install: restart the server). Existing
+   rows still decrypt through the old key and new writes use the new one;
+   `/readyz` keeps reporting `secrets_at_rest: "encrypted"`.
+
+3. **Re-wrap the stored rows:**
+
+   ```bash
+   docker compose run --rm api python -m mcprouter.migrate reencrypt
+   # source install: .venv/bin/python -m mcprouter.migrate reencrypt
+   ```
+
+   It prints `reencrypted N rows, skipped M` and runs under the migration
+   advisory lock, so it cannot interleave with a boot-time upgrade or a
+   second `reencrypt`. Batches commit on their own: a failure (an envelope
+   encrypted under a key the ring does not know, a damaged token) leaves the
+   earlier batches re-encrypted, and the re-run skips those and carries on.
+   Without a configured key it refuses to run: a `FATAL` line, exit 1, and
+   nothing written.
+
+4. **Verify.** Run the same command again: it must print
+   `reencrypted 0 rows`. Every stored value now carries the current key id.
+
+5. **Drop the old key.** Remove `MCPR_SECRETS_OLD_KEYS` (and its `_FILE`
+   variant) from `.env` and restart. Envelopes under the old key no longer
+   decrypt — by design; after step 4 there should be none.
+
+**Rollback.** `python -m mcprouter.migrate downgrade -1` (revision `0003` →
+`0002`) decrypts the rows back to plaintext, so an image that predates the
+encryption can read them again. It needs the key that is configured at that
+time; see [Downgrade](#4-downgrade). Back up the database first
+([section 1](#1-back-up-first)) — and keep the key out of that backup set, as
+[deploy.md](deploy.md#backups-and-the-secrets-key) explains.

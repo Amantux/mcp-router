@@ -27,6 +27,9 @@ The ones a deployment usually sets:
 | `MCPR_BIND` | `127.0.0.1` | Host address the API port is published on. |
 | `MCPR_HOST_PORT` | `8400` | Host port for the API. |
 | `MCPR_ALLOWED_HOSTS` | unset | Extra `Host` names accepted (reverse proxy, LAN name). |
+| `MCPR_SECRETS_KEY` | unset | Fernet key that encrypts stdio server credentials at rest (`env:1:<kid>:<token>` envelopes). Unset = stored plaintext. Mint with `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`. See [Backups and the secrets key](#backups-and-the-secrets-key). |
+| `MCPR_SECRETS_KEY_FILE` | unset | File holding `MCPR_SECRETS_KEY`; wins over it. |
+| `MCPR_SECRETS_OLD_KEYS` | unset | Comma list of previous Fernet keys, still accepted for decryption while rotating (`MCPR_SECRETS_OLD_KEYS_FILE` is the file variant). |
 | `MCPR_DB_WAIT_TRIES` | `30` | Entrypoint database wait (2 s apart), then fail. |
 
 Exported shell variables work too (compose reads the shell environment before
@@ -122,11 +125,16 @@ An imported `mcpServers` config usually starts servers with `npx …` or
 A stdio server that cannot start shows as `unhealthy` in the dashboard after a
 refresh.
 
-**Stdio env is stored in plaintext.** The `env` you give a server (API tokens
-for GitHub and the like) is stored as JSON in the `mcp_server_credentials`
-table. It is never returned by the API or logged, but anyone with database
-access or a backup can read it. Protect `mcpr-pgdata` and your dumps
-accordingly.
+**Stdio env is encrypted at rest when a key is set.** The `env` you give a
+server (API tokens for GitHub and the like) is stored as JSON in the
+`mcp_server_credentials` table. With `MCPR_SECRETS_KEY` configured, every
+value is stored as a Fernet envelope (`env:1:<kid>:<token>`) instead of
+plaintext, and a legacy plaintext row is re-wrapped on its next write. Either
+way it is never returned by the API or logged. Without a key the values stay
+plaintext — `/readyz` reports `secrets_at_rest: "plaintext"` so you can see
+which mode a deployment is in. Protect `mcpr-pgdata` and your dumps
+accordingly, and read [Backups and the secrets key](#backups-and-the-secrets-key)
+before your next backup.
 
 ## Logging
 
@@ -198,6 +206,28 @@ router on loopback or a private network:
 
 See [upgrade.md](upgrade.md): `pg_dump` before every upgrade, which volumes
 matter, schema migrations and downgrades.
+
+### Backups and the secrets key
+
+A `pg_dump` (or a copy of `mcpr-pgdata`) now contains **ciphertext** for the
+stored stdio credentials, not plaintext — but the dump alone cannot read it:
+`MCPR_SECRETS_KEY` is the only way to decrypt those values. That changes what
+"back up" means:
+
+- **Back the key up separately** — in your secret manager, or as a mounted
+  file outside the backup set — and **never in the same backup set** as the
+  database. A dump plus its key together are the whole credential store;
+  co-locating them throws away the point of the encryption.
+- **Losing the key makes the stored stdio credentials unrecoverable.** The
+  database restores fine, but the `env` values can no longer be decrypted;
+  re-enter them for each affected server.
+- **The key grants read access to every stored credential.** Treat it like
+  `MCPR_ADMIN_TOKEN`: restrictive file permissions, a secret manager, and a
+  rotation schedule (the runbook is in
+  [upgrade.md](upgrade.md#7-rotating-the-credential-key)).
+- `/readyz` reports `secrets_at_rest` as `"encrypted"` or `"plaintext"`, so a
+  backup pipeline can verify at a glance whether the dumps it holds are
+  ciphertext or not.
 
 ## Releases
 

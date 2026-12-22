@@ -15,6 +15,10 @@ Wave 2 (integration): POST /api/v1/tools/{id}/execute (routes_execute) runs
 through the one ExecutionManager; analytics routes + metrics collector are
 installed by install_analytics.
 
+Credential-at-rest: the ONE process-wide codec is installed right after the
+config is resolved (secrets_at_rest.configure); an unkeyed boot logs exactly
+one WARNING and /readyz reports the mode as `secrets_at_rest`.
+
 Run ONE uvicorn worker: the rate limiter, exposure sets and MCP notification
 routing are in-process state (docs/history/INTEGRATION_NOTES-gateway.md).
 """
@@ -34,7 +38,7 @@ from prometheus_client import make_asgi_app
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
-from mcprouter import __version__
+from mcprouter import __version__, secrets_at_rest
 from mcprouter.analytics.scheduler import RollupLoop
 from mcprouter.api import hardening, routes_dedup, routes_skill_sources, routes_skills, routes_tools
 from mcprouter.api.body_limit import BodySizeLimitMiddleware
@@ -99,6 +103,16 @@ def create_app(
     env = os.environ if env is None else env
     configure_logging(settings)
     _quiet_client_loggers()
+    # Credential-at-rest: the ONE codec of this process, installed here (the
+    # credentials loader reads secrets_at_rest.configured()). Without a key the
+    # codec is the identity and values stay plaintext at rest: say so exactly
+    # once, at boot, through this module's logger (no values, no key ids).
+    codec = secrets_at_rest.Codec.from_settings(settings)
+    secrets_at_rest.configure(codec)
+    if not settings.secrets_key:
+        log.warning(
+            "MCPR_SECRETS_KEY is not set: stdio server credentials are stored in plaintext at rest"
+        )
 
     inference = InferenceEngine(
         settings,
@@ -272,6 +286,7 @@ def create_app(
             "db": "ok",
             "engineLoaded": bool(health["loaded"]),
             "degraded": degraded,
+            "secrets_at_rest": codec.at_rest,
         }
 
     # /metrics: admin bearer required whenever an admin token is configured.

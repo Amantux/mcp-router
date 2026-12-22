@@ -1006,6 +1006,7 @@ version = "0.6.0"
 source = { editable = "." }
 dependencies = [
     { name = "alembic" },
+    { name = "cryptography" },
     { name = "fastapi" },
     { name = "httpx" },
     { name = "httpx2" },
@@ -1043,6 +1044,7 @@ inference = [
 [package.metadata]
 requires-dist = [
     { name = "alembic", specifier = "==1.17.1" },
+    { name = "cryptography", specifier = "==50.0.2" },
     { name = "fastapi", specifier = "==0.142.4" },
     { name = "httpx", specifier = "==0.28.1" },
     { name = "httpx2", specifier = "==2.13.1" },
