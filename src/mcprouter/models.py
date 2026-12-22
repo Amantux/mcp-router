@@ -270,8 +270,10 @@ class ServerCredentialRecord(Base):
 
     A separate table on purpose: secrets stay out of the `mcp_servers` row that
     every serializer touches. Values are never logged or returned by the API
-    (only variable NAMES). Stored plaintext at rest — encryption-at-rest is an
-    open gap (docs/history/INTEGRATION_NOTES-integration.md).
+    (only variable NAMES). Encrypted at rest when MCPR_SECRETS_KEY is
+    configured (format owned by `mcprouter.secrets`); plaintext rows written
+    before a key existed keep reading (dual-read) — see
+    `mcprouter.discovery.credentials`.
     """
 
     __tablename__ = "mcp_server_credentials"

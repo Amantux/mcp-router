@@ -43,6 +43,8 @@ DOCS: dict[str, str] = {
     "from `POSTGRES_*`; the default matches the dev override (`127.0.0.1:5434`).",
     "MCPR_AGENT_KEYS": "Comma list of `agentId:key` pairs. Each pair seeds (or re-keys) an agent "
     "principal at startup; only the key hash is stored.",
+    "MCPR_SECRETS_KEY": "Fernet key encrypting stored stdio server credential values at rest; "
+    "unset = plaintext read-only until migrated.",
     "MCPR_EMBEDDING_BACKEND": "Embedding backend. `bge` needs the `[inference]` extra; `aoai` "
     "needs the `MCPR_AOAI_*` variables.",
     "MCPR_EMBEDDING_MODEL_ID": "Hugging Face model id for `bge` embeddings.",

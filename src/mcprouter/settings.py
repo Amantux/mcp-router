@@ -24,6 +24,11 @@ class Settings:
     # warning); without MCPR_ADMIN_TOKEN the container binds loopback only
     # (entrypoint_plan).
     agent_keys: str = field(default="", repr=False)
+    # Fernet key encrypting the stored stdio server credentials
+    # (MCPR_SECRETS_KEY, format owner: mcprouter.secrets). Empty = unset:
+    # credentials stay plaintext read-only until migrated. Excluded from
+    # repr so it never reaches a log.
+    secrets_key: str = field(default="", repr=False)
     # Inference
     embedding_backend: str = "hash"  # hash | bge | aoai  (bge needs the [inference] extra)
     embedding_model_id: str = "BAAI/bge-small-en-v1.5"
@@ -279,6 +284,14 @@ SETTINGS_SPEC: tuple[SettingSpec, ...] = (
         secret=True,
         file_var=True,
         lo=MIN_KEY_LEN,
+    ),
+    _s(
+        "secrets_key",
+        "secret",
+        "Fernet key for encrypting stored stdio server credentials; "
+        "unset = plaintext read-only until migrated.",
+        secret=True,
+        file_var=True,
     ),
     _s(
         "admin_token",

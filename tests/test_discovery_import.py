@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Iterator
 
 import pytest
+from cryptography.fernet import Fernet
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, sessionmaker
 from testbed.harness import stdio_command_for_index, stdio_env
@@ -21,11 +23,23 @@ from mcprouter.discovery import (
 from mcprouter.discovery.config_import import ConfigFormatError
 from mcprouter.discovery.credentials import ServerCredentialRecord, get_env
 from mcprouter.models import MCPServerRecord, MCPToolRecord, PolicyRule, ToolVersionRecord
+from mcprouter.secrets import configure_key
 
 from .conftest import requires_db
 
 SF = sessionmaker[Session]
 SECRET = "ghp_SUPERSECRETTOKEN123"
+
+
+@pytest.fixture(autouse=True)
+def _credentials_key() -> Iterator[None]:
+    """Credentials are encrypted at rest when a key is configured: the
+    DB-backed tests below store real env values, so they run keyed. Keyless
+    mode refuses new/changed credential writes — covered by
+    test_credentials_encryption.py."""
+    configure_key(Fernet.generate_key())
+    yield
+    configure_key(None)
 
 
 def _cfg(**servers: object) -> dict[str, object]:

@@ -71,6 +71,7 @@ from mcprouter.policy.skill_bridge import EngineSkillPolicy
 from mcprouter.registry.schema import init_registry
 from mcprouter.routing.pipeline import RoutePipeline
 from mcprouter.routing.retriever import HybridRetriever, ensure_skill_keyword_index
+from mcprouter.secrets import configure_key
 from mcprouter.settings import Settings
 from mcprouter.singleton import claim_loop_owner, release_loop_owner
 
@@ -97,6 +98,11 @@ def create_app(
     os.environ. Tests pass an explicit mapping (pure)."""
     settings = settings or Settings.from_env()
     env = os.environ if env is None else env
+    # Credentials at rest (FR-07): install the process key slot once, before
+    # serving. Unset (empty) = keyless plaintext read-only mode: boot proceeds
+    # exactly as before and the key is never logged (secrets.py owns that
+    # discipline; no os.environ read here — Settings already resolved it).
+    configure_key(settings.secrets_key or None)
     configure_logging(settings)
     _quiet_client_loggers()
 

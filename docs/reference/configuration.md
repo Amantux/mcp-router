@@ -16,6 +16,8 @@ For a deployment, put these in `.env` next to `docker-compose.yml`
 | `MCPR_DATABASE_URL_FILE` | unset | path, secret | File holding `MCPR_DATABASE_URL` (Docker secret); wins over `MCPR_DATABASE_URL`. |
 | `MCPR_AGENT_KEYS` | unset | comma list of `agentId:key`, secret | Comma list of `agentId:key` pairs. Each pair seeds (or re-keys) an agent principal at startup; only the key hash is stored. |
 | `MCPR_AGENT_KEYS_FILE` | unset | path, secret | File holding `MCPR_AGENT_KEYS` (Docker secret); wins over `MCPR_AGENT_KEYS`. |
+| `MCPR_SECRETS_KEY` | unset | string, secret | Fernet key encrypting stored stdio server credential values at rest; unset = plaintext read-only until migrated. |
+| `MCPR_SECRETS_KEY_FILE` | unset | path, secret | File holding `MCPR_SECRETS_KEY` (Docker secret); wins over `MCPR_SECRETS_KEY`. |
 | `MCPR_ADMIN_TOKEN` | unset | string, secret | Admin API bearer token. Unset: dev mode while no agents exist, otherwise the admin API fails closed. When it is unset the container binds to loopback, so the published port is unreachable from the host. |
 | `MCPR_ADMIN_TOKEN_FILE` | unset | path, secret | File holding `MCPR_ADMIN_TOKEN` (Docker secret); wins over `MCPR_ADMIN_TOKEN`. |
 | `MCPR_ALLOWED_HOSTS` | unset | comma list | Extra `Host` values accepted besides localhost, `127.0.0.1` and `[::1]` (comma list, `host` or `host:port`). Anything else gets 421. |

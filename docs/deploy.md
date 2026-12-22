@@ -23,6 +23,7 @@ The ones a deployment usually sets:
 |---|---|---|
 | `MCPR_ADMIN_TOKEN` | unset | Admin API bearer. Set it for every deployment. |
 | `MCPR_AGENT_KEYS` | unset | `id:key[,id:key]`; seeds agent principals at start (then the setup wizard is skipped). |
+| `MCPR_SECRETS_KEY` | unset | Optional. Fernet key encrypting stored stdio server credential values at rest; unset = plaintext read-only until migrated. Rollout and rollback: [upgrade.md](upgrade.md#5-credentials-at-rest). |
 | `POSTGRES_PASSWORD` | unset | Required: compose refuses to start without it (see [Troubleshooting](#troubleshooting) for the exact error). |
 | `MCPR_BIND` | `127.0.0.1` | Host address the API port is published on. |
 | `MCPR_HOST_PORT` | `8400` | Host port for the API. |
@@ -51,10 +52,10 @@ Exported shell variables work too (compose reads the shell environment before
   a shorter one stops the container at start with exit 2 and a FATAL line
   naming the variable.
 - **Secrets from files.** `MCPR_DATABASE_URL`, `MCPR_AGENT_KEYS`,
-  `MCPR_ADMIN_TOKEN`, `MCPR_DECISION_API_KEY` and `MCPR_AOAI_API_KEY` each
-  have a `_FILE` variant (for example `MCPR_ADMIN_TOKEN_FILE=/run/secrets/admin`)
-  that wins over the plain variable, so the value never sits in the process
-  environment.
+  `MCPR_ADMIN_TOKEN`, `MCPR_SECRETS_KEY`, `MCPR_DECISION_API_KEY` and
+  `MCPR_AOAI_API_KEY` each have a `_FILE` variant (for example
+  `MCPR_ADMIN_TOKEN_FILE=/run/secrets/admin`) that wins over the plain
+  variable, so the value never sits in the process environment.
 - **Schema first.** The entrypoint runs `python -m mcprouter.migrate upgrade`
   before it starts uvicorn; a failed migration stops the container (exit 1)
   instead of serving an old schema.
@@ -122,10 +123,12 @@ An imported `mcpServers` config usually starts servers with `npx …` or
 A stdio server that cannot start shows as `unhealthy` in the dashboard after a
 refresh.
 
-**Stdio env is stored in plaintext.** The `env` you give a server (API tokens
-for GitHub and the like) is stored as JSON in the `mcp_server_credentials`
-table. It is never returned by the API or logged, but anyone with database
-access or a backup can read it. Protect `mcpr-pgdata` and your dumps
+**Stdio env is stored in plaintext until you migrate it.** The `env` you give
+a server (API tokens for GitHub and the like) is stored as JSON in the
+`mcp_server_credentials` table. It is never returned by the API or logged,
+but until you set `MCPR_SECRETS_KEY` and run the
+[credentials-at-rest rollout](upgrade.md#5-credentials-at-rest), anyone with
+database access or a backup can read it. Protect `mcpr-pgdata` and your dumps
 accordingly.
 
 ## Logging
