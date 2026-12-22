@@ -29,6 +29,36 @@ The target is `MCPR_DATABASE_URL`, which defaults to the dev database on
 A bare `python -m mcprouter.migrate` prints usage and exits 2: it never
 upgrades by default. See [upgrade.md](../upgrade.md).
 
+## Configuration snapshot (`config_transfer`)
+
+Export the secret-free configuration document — servers, skill sources, policy
+rules and principal caps — or import one create-only. The target is
+`MCPR_DATABASE_URL`, the same as the server. `GET /api/v1/config/export` and
+`POST /api/v1/config/import` serve the same document and report; what the file
+holds and how to restore one is in
+[upgrade.md](../upgrade.md#configuration-snapshot-secret-free).
+
+```bash
+.venv/bin/python -m mcprouter.config_transfer export --out config.json
+.venv/bin/python -m mcprouter.config_transfer import config.json              # dry run
+.venv/bin/python -m mcprouter.config_transfer import config.json --apply      # write
+```
+
+| Subcommand | Flags, as `--help` prints them | What it does |
+|---|---|---|
+| `export` | `--out FILE` | Write the document to `FILE` instead of stdout. |
+| `import FILE` | `--apply` | Write: create what is missing. Without it the run is a dry run. |
+| `import FILE` | `--on-conflict {abort,skip}` | `abort` (the default) refuses the document and writes nothing when anything conflicts; `skip` writes the clean subset and reports the rest. |
+
+`import` is a dry run unless `--apply` is given; a bare
+`python -m mcprouter.config_transfer` prints usage and exits 2, and never
+imports by default. The report is JSON on stdout (the same `ImportReport` the
+API returns, with `decisions`, `counts` and `credentialsMissing`); the one line
+saying whether anything was written is on stderr. Exit 1 means the file is
+unusable, a conflict under `--on-conflict abort` left nothing written, or the
+apply failed and was rolled back — an apply writes in one transaction, so a
+failure leaves the database as it was.
+
 ## Synthetic fleet (`testbed`)
 
 | Command | What it does |

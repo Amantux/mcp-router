@@ -5,7 +5,8 @@ Thin router: validation of shape here (pydantic), everything else in
 additive fields). Errors are curated messages from typed domain exceptions;
 upstream/subprocess text never reaches a response.
 
-Credentials: ``env`` is write-only. Responses expose only ``envNames``.
+Credentials: ``env`` is write-only. Responses expose only ``envNames``, and an
+endpoint's userinfo and query string are redacted (``net_policy.redact_endpoint_parts``).
 
 Include at integration (app.py):
     from mcprouter.api.routes_servers import router as servers_router
@@ -16,7 +17,6 @@ from __future__ import annotations
 
 from datetime import datetime
 from typing import Any, Literal
-from urllib.parse import urlsplit, urlunsplit
 
 import anyio.to_thread
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
@@ -46,6 +46,7 @@ from mcprouter.discovery.registry import get_server, set_server_enabled, tool_co
 from mcprouter.generation import bump_catalog
 from mcprouter.mcpclient import ConnectorError
 from mcprouter.models import MCPServerRecord
+from mcprouter.net_policy import redact_endpoint_parts
 
 # Admin-only (integration security blocker): stdio registration is arbitrary
 # command execution and refresh dials stored targets. The gateway's admin
@@ -156,14 +157,11 @@ def _views(session: Session, servers: list[MCPServerRecord]) -> list[ServerOut]:
 
 
 def redact_endpoint(url: str | None) -> str | None:
-    """Query strings commonly carry API keys (``?api_key=...``): never echo
-    them. (Secrets embedded in the PATH can't be detected generically.)"""
-    if not url:
-        return url
-    parts = urlsplit(url)
-    if not parts.query and not parts.fragment:
-        return url
-    return urlunsplit((parts.scheme, parts.netloc, parts.path, "redacted", ""))
+    """Query strings commonly carry API keys (``?api_key=...``) and userinfo is
+    a credential too (``https://user:pw@host``): neither is ever echoed. One
+    implementation, shared with the config export: `net_policy.redact_endpoint_parts`.
+    (Secrets embedded in the PATH can't be detected generically.)"""
+    return redact_endpoint_parts(url)[0]
 
 
 def _not_found() -> HTTPException:
