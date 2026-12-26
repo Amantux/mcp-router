@@ -61,6 +61,9 @@ class MCPServerRecord(Base):
     # stdio: command + args (JSON); http/sse: endpoint URL.
     endpoint: Mapped[str | None] = mapped_column(Text)
     stdio_command: Mapped[list[str] | None] = mapped_column(JSON)
+    # Exact router variable NAMES copied into the stdio child env (non-secret;
+    # off by default). Wildcards and MCPR_* are refused at validation.
+    env_allowlist: Mapped[list[str]] = mapped_column(JSON, default=list)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     status: Mapped[str] = mapped_column(
         String(16), default="unknown"

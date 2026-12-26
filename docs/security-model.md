@@ -228,6 +228,17 @@ Reviewed for 0.6.0.
 - **Secrets at rest**: agent keys are hashed; the `env` of stdio servers is
   stored in plaintext JSON (`mcp_server_credentials`), never returned or
   logged. Protect the database and its backups.
+- **Stdio child environment**: a stdio server is spawned with an explicit
+  minimal environment — `PATH`, `HOME`, `LANG`, every `LC_*` that is set,
+  `TMPDIR` and the TLS trust variables when set, plus that server's own
+  stored credentials — never an inherited router environment. The base is a
+  **positive allowlist**, so no `MCPR_*` variable reaches a child by
+  inheritance: not `MCPR_ADMIN_TOKEN`, not an agent key, not the database DSN
+  password. `MCPR_SECRETS_KEY`, the envelope key for credentials at rest
+  (idea 99), must stay out of child environments whether or not encryption
+  lands; a child holding it could decrypt every stored `env`. A per-server
+  `env_allowlist` may add further router variables by exact name, is off by
+  default, refuses `MCPR_*`, and logs the granted names, never their values.
 
 **Known limitations (accepted, flagged)**
 

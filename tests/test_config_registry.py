@@ -223,6 +223,7 @@ ENVIRON_ALLOWLIST = {
     "settings.py::_entrypoint_main",
     "api/app.py::create_app",  # the env mapping deps_auth reads the token from
     "skills/gitsource.py::_default_runner",  # PATH only, for the git child
+    "mcpclient/connector.py::_minimal_child_env",  # explicit base env for a stdio child
 }
 SRC = ROOT / "src" / "mcprouter"
 _NAME_RE = re.compile(r"MCPR_[A-Z0-9_]*[A-Z0-9]")

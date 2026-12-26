@@ -7,6 +7,7 @@ writes (seed scripts, other subsystems) that bypass API validation.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Literal
@@ -17,6 +18,38 @@ from mcprouter.net_policy import ForbiddenAddressError, resolve_and_check
 
 Transport = Literal["stdio", "streamable-http", "sse"]
 TRANSPORTS: tuple[Transport, ...] = ("stdio", "streamable-http", "sse")
+
+_ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
+_GLOB_CHARS = frozenset("*?[")
+
+
+def validate_env_allowlist(names: object) -> tuple[str, ...]:
+    """Validate a per-server router-environment allowlist.
+
+    ``names`` is a list of EXACT variable names to copy from the router
+    environment into a spawned stdio child (off by default). Wildcards/globs
+    are refused (INSTALL.md: exact names you control, never a wildcard), as
+    is the router's own ``MCPR_*`` namespace: a child must never be able to
+    grant itself router secrets, even through an imported third-party config.
+    """
+    if names is None:
+        return ()
+    if not isinstance(names, list | tuple):
+        raise InvalidTargetError("env allowlist must be a list of variable names")
+    out: list[str] = []
+    for name in names:
+        if not isinstance(name, str) or not name:
+            raise InvalidTargetError("env allowlist entries must be non-empty strings")
+        if any(c in name for c in _GLOB_CHARS):
+            raise InvalidTargetError(
+                "env allowlist entries must be exact variable names, not wildcards"
+            )
+        if name.startswith("MCPR_"):
+            raise InvalidTargetError("env allowlist must not grant router variables (MCPR_*)")
+        if _ENV_NAME.fullmatch(name) is None:
+            raise InvalidTargetError("env allowlist entries must be environment variable names")
+        out.append(name)
+    return tuple(out)
 
 
 def validate_http_url(url: str) -> str:
@@ -61,6 +94,8 @@ class ServerTarget:
     endpoint: str | None = None  # streamable-http / sse
     command: tuple[str, ...] | None = None  # stdio: argv
     env: Mapping[str, str] = field(default_factory=dict, repr=False)
+    # Exact router variable NAMES copied into the stdio child (non-secret).
+    env_allowlist: tuple[str, ...] = ()
     cwd: str | None = None
 
     def validated(self) -> ServerTarget:
@@ -74,6 +109,9 @@ class ServerTarget:
             for k, v in self.env.items():
                 if not isinstance(k, str) or not isinstance(v, str) or "\x00" in k + v or "=" in k:
                     raise InvalidTargetError("stdio env must map names to string values")
+            validate_env_allowlist(self.env_allowlist)
         else:
+            if self.env_allowlist:
+                raise InvalidTargetError("env allowlist applies only to stdio servers")
             validate_http_url(self.endpoint or "")
         return self

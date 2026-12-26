@@ -10,7 +10,9 @@ Accepted shape::
     }}
 
 ``env`` values are credentials: stored server-side, never logged, never
-echoed in an error. Each entry is validated independently — one bad entry
+echoed in an error. An optional ``envAllowlist`` is a list of exact router
+variable names to grant to a stdio child (never wildcards or ``MCPR_*``).
+Each entry is validated independently — one bad entry
 is reported and skipped, the rest import. Entries carrying HTTP ``headers``
 are refused (not silently stripped): the connector cannot send them yet and
 importing the server without its auth would only produce a broken entry.
@@ -77,6 +79,12 @@ def _parse_entry(name: str, raw: Any) -> ServerRegistration:
     if not isinstance(disabled, bool):
         raise InvalidRegistrationError("disabled must be true or false")
     enabled = not disabled
+    raw_allowlist = raw.get("envAllowlist", [])
+    if not isinstance(raw_allowlist, list):
+        raise InvalidRegistrationError("envAllowlist must be a list of variable names")
+    # Keep raw entries: validate_env_allowlist (via validate_registration)
+    # rejects non-strings rather than coercing them.
+    env_allowlist = tuple(raw_allowlist)
     kind = str(raw.get("type") or raw.get("transport") or "").strip().lower()
     if "url" in raw:
         transport = _HTTP_TYPES.get(kind or "http")
@@ -85,7 +93,13 @@ def _parse_entry(name: str, raw: Any) -> ServerRegistration:
         url = raw["url"]
         if not isinstance(url, str):
             raise InvalidRegistrationError("url must be a string")
-        return ServerRegistration(name=name, transport=transport, endpoint=url, enabled=enabled)
+        return ServerRegistration(
+            name=name,
+            transport=transport,
+            endpoint=url,
+            env_allowlist=env_allowlist,
+            enabled=enabled,
+        )
     if "command" in raw:
         if kind not in ("", "stdio"):
             raise InvalidRegistrationError("unsupported transport type for a command entry")
@@ -103,6 +117,7 @@ def _parse_entry(name: str, raw: Any) -> ServerRegistration:
             transport="stdio",
             command=(command, *args),
             env=dict(env),
+            env_allowlist=env_allowlist,
             enabled=enabled,
         )
     raise InvalidRegistrationError("entry needs either a command or a url")

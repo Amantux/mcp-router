@@ -202,7 +202,10 @@ NON_SETTINGS = {
     "MCPR_TEST_BASE_DATABASE_URL",
 }
 # Names that only exist in docs on purpose.
-DOC_ONLY = {"MCPR_KEY": "the client-side variable in the INSTALL.md client snippets"}
+DOC_ONLY = {
+    "MCPR_KEY": "the client-side variable in the INSTALL.md client snippets",
+    "MCPR_SECRETS_KEY": "the credentials-at-rest envelope key (idea 99), documented before it is read",
+}
 
 _ENV_TOKEN = re.compile(r"\bMCPR_[A-Z0-9_]+")
 

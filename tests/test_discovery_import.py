@@ -20,6 +20,7 @@ from mcprouter.discovery import (
 )
 from mcprouter.discovery.config_import import ConfigFormatError
 from mcprouter.discovery.credentials import ServerCredentialRecord, get_env
+from mcprouter.discovery.registry import target_for
 from mcprouter.models import MCPServerRecord, MCPToolRecord, PolicyRule, ToolVersionRecord
 
 from .conftest import requires_db
@@ -78,6 +79,25 @@ def test_errors_never_echo_env_values() -> None:
     assert items[0].error is not None and SECRET not in items[0].error
 
 
+@pytest.mark.parametrize(
+    ("entry", "fragment"),
+    [
+        ({"command": "x", "envAllowlist": ["HTTP_*"]}, "wildcards"),
+        ({"command": "x", "envAllowlist": ["MCPR_ADMIN_TOKEN"]}, "MCPR_"),
+        ({"command": "x", "envAllowlist": [1]}, "strings"),
+        ({"command": "x", "envAllowlist": "HTTP_PROXY"}, "list"),
+        ({"url": "https://ok.example/mcp", "envAllowlist": ["HTTP_PROXY"]}, "endpoint"),
+    ],
+)
+def test_parse_rejects_bad_env_allowlist(entry: object, fragment: str) -> None:
+    items = parse_mcp_servers_config(
+        _cfg(bad=entry, good={"command": "x", "envAllowlist": ["HTTP_PROXY"]})
+    )
+    errors = {i.name: i.error for i in items}
+    assert errors["good"] is None
+    assert errors["bad"] is not None and fragment in errors["bad"]
+
+
 def test_registration_repr_hides_env() -> None:
     reg = ServerRegistration(name="x", transport="stdio", command=("x",), env={"T": SECRET})
     assert SECRET not in repr(reg)
@@ -96,7 +116,12 @@ def test_import_stores_env_as_credentials_and_skips_duplicates(
 ) -> None:
     caplog.set_level(logging.DEBUG)
     cfg = _cfg(
-        gh={"command": "npx", "args": ["gh"], "env": {"GITHUB_TOKEN": SECRET}},
+        gh={
+            "command": "npx",
+            "args": ["gh"],
+            "env": {"GITHUB_TOKEN": SECRET},
+            "envAllowlist": ["HTTP_PROXY"],
+        },
         web={"url": "https://mcp.example.com/mcp"},
         bad={"url": "http://u:p@h/mcp"},
     )
@@ -107,6 +132,8 @@ def test_import_stores_env_as_credentials_and_skips_duplicates(
     with db() as s:
         gh = s.scalar(select(MCPServerRecord).where(MCPServerRecord.name == "gh"))
         assert gh is not None and gh.stdio_command == ["npx", "gh"]
+        assert gh.env_allowlist == ["HTTP_PROXY"]
+        assert target_for(s, gh).env_allowlist == ("HTTP_PROXY",)
         assert get_env(s, gh.id) == {"GITHUB_TOKEN": SECRET}
 
     with db() as s, s.begin():  # re-import: existing names skipped, never overwritten

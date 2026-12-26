@@ -24,9 +24,27 @@ from testbed.fleet import ServerSpec
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
+def child_pythonpath() -> str:
+    """PYTHONPATH for a spawned fleet member.
+
+    The repo root (so ``testbed`` itself imports) plus the parent's own
+    entries: in a bare checkout those carry ``src/`` (tests/conftest.py) and
+    any out-of-tree dependency dir. The child interpreter only sees what it is
+    handed, so overwriting the parent's paths hides third-party packages from
+    it wherever they are not installed in site-packages.
+    """
+    entries = [str(REPO_ROOT)]
+    entries += [
+        p
+        for p in os.environ.get("PYTHONPATH", "").split(os.pathsep)
+        if p and p not in entries
+    ]
+    return os.pathsep.join(entries)
+
+
 def stdio_env() -> dict[str, str]:
     """Env a stdio fleet member needs (the SDK passes only a minimal default env)."""
-    return {"PYTHONPATH": str(REPO_ROOT)}
+    return {"PYTHONPATH": child_pythonpath()}
 
 
 def stdio_command_for_index(n_servers: int, index: int, *, tools: int | None = None) -> list[str]:
@@ -74,7 +92,7 @@ def http_fleet(
         cmd += ["--port-base", str(port_base)]
     if tools is not None:
         cmd += ["--tools", str(tools)]
-    env = {**os.environ, "PYTHONPATH": str(REPO_ROOT)}
+    env = {**os.environ, "PYTHONPATH": child_pythonpath()}
     proc = subprocess.Popen(
         cmd,
         stdout=subprocess.PIPE,
