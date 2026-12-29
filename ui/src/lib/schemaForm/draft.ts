@@ -106,7 +106,7 @@ function checkScalar(node: ScalarNode, v: Scalar): string | undefined {
     if (node.minLength != null && v.length < node.minLength) return `Use at least ${node.minLength} characters.`;
     if (node.maxLength != null && v.length > node.maxLength) return `Use at most ${node.maxLength} characters.`;
     if (node.pattern) {
-      let re: RegExp | null = null;
+      let re: RegExp | null;
       try {
         re = new RegExp(node.pattern, "u");
       } catch {

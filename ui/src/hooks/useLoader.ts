@@ -24,7 +24,11 @@ export function useLoader<T>(what: string, fn: (signal: AbortSignal) => Promise<
   const [tick, setTick] = useState(0);
   const quiet = useRef(false);
   const fnRef = useRef(fn);
-  fnRef.current = fn;
+  // Latest-ref pattern: assign after commit, never during render
+  // (react-hooks/refs).
+  useEffect(() => {
+    fnRef.current = fn;
+  });
 
   useEffect(() => {
     const ctrl = new AbortController();
