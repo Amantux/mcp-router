@@ -77,6 +77,11 @@ Glob caveats for rule authors:
 Deleting a principal also deletes its rules, so re-creating that `agent_id`
 does not resurrect old grants.
 
+The admin preview (`POST /api/v1/policy-rules/preview`, `policy/impact.py`) is
+advisory and read-only: it runs this same `evaluate` on the current and the
+proposed rules to describe a change and is never an authorization input — the
+live evaluator above stays authoritative.
+
 ## 3. Execution (`execution/manager.ExecutionManager`)
 
 The manager is the **only** path to an upstream tool. The gateway's

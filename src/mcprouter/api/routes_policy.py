@@ -36,6 +36,9 @@ from mcprouter.execution.manager import ApprovalError, ApprovalView
 from mcprouter.execution.redaction import scrub_log
 from mcprouter.generation import bump_policy
 from mcprouter.models import AgentPrincipal, MCPServerRecord, PolicyRule, SkillSourceRecord
+from mcprouter.policy.impact import diff as diff_impact
+from mcprouter.policy.impact import load_candidates
+from mcprouter.policy.scope import resolve_principal
 
 log = logging.getLogger(__name__)
 
@@ -115,6 +118,48 @@ class RulePatch(_Wire):
     tool_name: str | None = Field(default=None, min_length=1, max_length=200)
     max_operation: Operation | None = None
     requires_approval: bool | None = None
+
+
+class PreviewCreateIn(_Wire):
+    mode: Literal["create"]
+    rule: RuleIn
+
+
+class PreviewPatchIn(_Wire):
+    mode: Literal["patch"]
+    rule_id: str
+    patch: RulePatch
+
+
+class PreviewDeleteIn(_Wire):
+    mode: Literal["delete"]
+    rule_id: str
+
+
+PreviewIn = Annotated[
+    PreviewCreateIn | PreviewPatchIn | PreviewDeleteIn, Field(discriminator="mode")
+]
+
+
+class PreviewAgentOut(_Wire):
+    agent_id: str
+    name: str  # the agentId: principals have no display-name column
+    enabled: bool
+    current: int
+    added: int
+    removed: int
+    added_sample: list[str]
+    removed_sample: list[str]
+    approval_added: int
+    approval_removed: int
+    leaves_empty: bool
+
+
+class PreviewOut(_Wire):
+    supported: bool
+    note: str | None  # why the impact is unknown; counts are never guessed
+    truncated: bool  # the candidate scan was capped (see policy/impact.py)
+    agent: PreviewAgentOut | None
 
 
 class ApprovalOut(_Wire):
@@ -377,23 +422,125 @@ def _get_rule_row(s: Session, rule_id: str) -> PolicyRule:
     return r
 
 
+def _apply_rule_patch(s: Session, r: PolicyRule, body: RulePatch) -> None:
+    """Map a RulePatch onto `r` (persistent row or transient draft), with the
+    write routes' refs check. One mapping for PATCH and for the preview."""
+    fields = body.model_fields_set
+    if "server_id" in fields:
+        _validate_rule_refs(s, r.agent_id, body.server_id, r.resource_kind or "tool")
+        r.server_id = body.server_id
+    if "tool_name" in fields:
+        r.tool_name = body.tool_name
+    if body.max_operation is not None:
+        r.max_operation = body.max_operation
+    if body.requires_approval is not None:
+        r.requires_approval = body.requires_approval
+
+
+def _detached_rule(r: PolicyRule) -> PolicyRule:
+    """A transient copy of `r` with exactly the fields policy reads, so a
+    preview can apply a patch without mutating (and flushing) the real row."""
+    return PolicyRule(
+        id=r.id,
+        agent_id=r.agent_id,
+        resource_kind=r.resource_kind,
+        server_id=r.server_id,
+        tool_name=r.tool_name,
+        max_operation=r.max_operation,
+        requires_approval=r.requires_approval,
+        created_at=r.created_at,
+    )
+
+
 @router.patch("/policy-rules/{rule_id}", response_model=RuleOut, dependencies=[Admin])
 def patch_rule(rule_id: str, body: RulePatch, request: Request) -> RuleOut:
     with _session(request) as s:
         r = _get_rule_row(s, rule_id)
-        fields = body.model_fields_set
-        if "server_id" in fields:
-            _validate_rule_refs(s, r.agent_id, body.server_id, r.resource_kind or "tool")
-            r.server_id = body.server_id
-        if "tool_name" in fields:
-            r.tool_name = body.tool_name
-        if body.max_operation is not None:
-            r.max_operation = body.max_operation
-        if body.requires_approval is not None:
-            r.requires_approval = body.requires_approval
+        _apply_rule_patch(s, r, body)
         s.commit()
         bump_policy()  # route cache (wave 2)
         return _r_out(r)
+
+
+@router.post("/policy-rules/preview", response_model=PreviewOut, dependencies=[Admin])
+def preview_rule(body: PreviewIn, request: Request) -> PreviewOut:
+    """What a create/patch/delete of one rule would allow or remove for its
+    agent. Advisory and read-only: nothing is committed, added or bumped, and
+    the live evaluator stays the only authorization input."""
+    with _session(request) as s:
+        draft: PolicyRule | None = None
+        agent_id: str
+        kind: str
+        if isinstance(body, PreviewCreateIn):
+            rule = body.rule
+            _validate_rule_refs(s, rule.agent_id, rule.server_id, rule.resource_kind)
+            agent_id, kind = rule.agent_id, rule.resource_kind
+            # Built exactly as create_rule builds its row; transient, never added.
+            draft = PolicyRule(
+                agent_id=rule.agent_id,
+                resource_kind=rule.resource_kind,
+                server_id=rule.server_id,
+                tool_name=rule.tool_name,
+                max_operation=rule.max_operation,
+                requires_approval=rule.requires_approval,
+            )
+        elif isinstance(body, PreviewPatchIn):
+            row = _get_rule_row(s, body.rule_id)
+            agent_id, kind = row.agent_id, row.resource_kind or "tool"
+            draft = _detached_rule(row)
+            _apply_rule_patch(s, draft, body.patch)  # same 422s as the save
+        else:
+            row = _get_rule_row(s, body.rule_id)
+            agent_id, kind = row.agent_id, row.resource_kind or "tool"
+
+        if kind != "tool":
+            return PreviewOut(
+                supported=False,
+                note="skill rules are not previewed yet",
+                truncated=False,
+                agent=None,
+            )
+
+        current = list(s.scalars(select(PolicyRule).where(PolicyRule.agent_id == agent_id)))
+        s.expunge_all()  # nothing mutated can flush
+        if isinstance(body, PreviewCreateIn):
+            assert draft is not None
+            proposed = [*current, draft]
+        elif isinstance(body, PreviewPatchIn):
+            assert draft is not None
+            proposed = [draft if r.id == body.rule_id else r for r in current]
+        else:
+            proposed = [r for r in current if r.id != body.rule_id]
+
+        principal = resolve_principal(s, agent_id, security_of(request)[0])
+        if principal is None:
+            return PreviewOut(
+                supported=False,
+                note="agent has no principal record",
+                truncated=False,
+                agent=None,
+            )
+
+        candidates, truncated = load_candidates(s)
+        impact = diff_impact(principal, current, proposed, candidates, truncated=truncated)
+        return PreviewOut(
+            supported=True,
+            note=None,
+            truncated=truncated,
+            agent=PreviewAgentOut(
+                agent_id=agent_id,
+                name=agent_id,
+                enabled=principal.enabled,
+                current=impact.current,
+                added=impact.added,
+                removed=impact.removed,
+                added_sample=list(impact.added_sample),
+                removed_sample=list(impact.removed_sample),
+                approval_added=impact.approval_added,
+                approval_removed=impact.approval_removed,
+                leaves_empty=impact.leaves_empty,
+            ),
+        )
 
 
 @router.delete("/policy-rules/{rule_id}", status_code=204, dependencies=[Admin])

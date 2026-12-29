@@ -59,6 +59,41 @@ def test_any_server_rule_means_no_server_restriction() -> None:
     assert not scope.permits(_cand("s9", "delete_repo", "read"))
 
 
+def test_decision_is_the_one_verdict_permits_and_explain_report() -> None:
+    """The public seam a preview calls: same verdict, same reason, no second
+    matcher (`decision` is what `permits`/`explain` delegate to)."""
+    rules = [
+        PolicyRule(id="r1", agent_id="a1", server_id="s1", max_operation="read"),
+        PolicyRule(
+            id="r2",
+            agent_id="a1",
+            server_id="s1",
+            tool_name="push_*",
+            max_operation="write",
+            requires_approval=True,
+        ),
+    ]
+    scope = PolicyScope(_principal(), rules)
+    allowed = _cand("s1", "read_file", "read")
+    denied = _cand("s1", "drop_table", "execute")
+    approval = _cand("s1", "push_commit", "write")
+
+    d = scope.decision(allowed)
+    assert d.allow and not d.requires_approval and d.rule_id == "r1"
+    assert scope.permits(allowed) is d.allow
+    assert scope.explain(allowed) == d.reason == "allowed"
+
+    d = scope.decision(denied)
+    assert not d.allow
+    assert scope.permits(denied) is False
+    assert scope.explain(denied) == d.reason == "operation 'execute' exceeds policy ceiling"
+
+    d = scope.decision(approval)
+    assert d.allow and d.requires_approval and d.rule_id == "r2"
+    assert scope.permits(approval) is True
+    assert scope.explain(approval) == d.reason == "allowed; approval required"
+
+
 @requires_db
 def test_resolver_reads_current_rules_and_denies_unknown_agents(db) -> None:  # noqa: ANN001
     config = SecurityConfig(agent_keys_configured=True, admin_token_hash=None, max_exposed_tools=8)

@@ -12,6 +12,8 @@ from mcprouter.inference.adapters import DeadlineDecisionModel
 from mcprouter.inference.errors import InferenceError
 from tests.support.edge_app import AUTH, PATH, edge_client
 
+from .conftest import requires_db
+
 
 class _Wedged:
     name = "wedged"
@@ -24,6 +26,7 @@ class _Wedged:
         return 0.0
 
 
+@requires_db
 def test_edge_uses_one_shared_model_and_fails_fast_at_the_cap() -> None:
     release = threading.Event()
     with edge_client() as (app, client):

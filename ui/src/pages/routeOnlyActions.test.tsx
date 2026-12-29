@@ -61,6 +61,27 @@ describe("Policy principal and rule actions", () => {
       [`GET ${API}/policy-rules`]: () => ({ json: [R] }),
       [`GET ${API}/servers`]: () => ({ json: [{ id: "srv1", name: "github" }] }),
       [`GET ${API}/skill-sources`]: () => ({ json: [] }),
+      // Every rule dialog previews on open; zeros keep these flows one-click.
+      [`POST ${API}/policy-rules/preview`]: () => ({
+        json: {
+          supported: true,
+          note: null,
+          truncated: false,
+          agent: {
+            agent_id: "billing-bot",
+            name: "billing-bot",
+            enabled: true,
+            current: 1,
+            added: 0,
+            removed: 0,
+            added_sample: [],
+            removed_sample: [],
+            approval_added: 0,
+            approval_removed: 0,
+            leaves_empty: false,
+          },
+        },
+      }),
       ...extra,
     });
 
