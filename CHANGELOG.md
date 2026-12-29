@@ -20,11 +20,16 @@ Upgrade steps: [docs/upgrade.md](docs/upgrade.md).
 
 ### Fixed
 
-- `uv.lock`: restored the transitive `filelock` resolution to 4.0.12. The
-  dependabot re-resolve to 4.3.0 (merge #49, the first change of the first red
-  nightly) shifted the locking internals under the `[inference]` stack that
-  only the nightly lane installs, so normal CI stayed green while the
-  `slow-scale` backend suite went red.
+- `uv.lock`: `filelock` at the patched 4.3.0 and `transformers` at 5.25.0, so
+  dependency-review and pip-audit stop flagging the lock (GHSA-5qxg-3g64-7g62,
+  GHSA-gqj6-5294-r46r, GHSA-8f2v-28m2-26xx for `filelock` 4.0.12 and
+  GHSA-p9cj-vqc4-6qf6 for `transformers` 5.19.0). The dependabot re-resolve of
+  `filelock` to 4.3.0 (merge #49, the first change of the first red nightly) is
+  kept rather than reverted: the nightly regression was the lock churn, and
+  this lock re-resolves with zero diff (`uv lock --check` and `uv lock` both
+  clean). `transformers` 5.25.0 drags the rest of the `[inference]` stack:
+  `huggingface-hub` 2.8.0, `sentence-transformers` 6.3.0, `tokenizers` 0.23.3,
+  `hf-xet` 1.8.2, plus the new transitive `kernels` and `tomlkit`.
 
 ## [0.6.0] - 2026-10-09
 

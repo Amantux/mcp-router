@@ -16,7 +16,9 @@ Docs-only change: this note. No code, lock, or test changes.
 - `uv lock` → re-resolved 121 packages with **zero diff** to `uv.lock`
   (`git diff uv.lock` empty). Run twice, on two separate sandbox containers.
 - `filelock` is pinned at 4.0.12 in the lock (the dependabot 4.0.12 → 4.3.0
-  structural rebuild is reverted; see `2240018`).
+  structural rebuild is reverted; see `2240018`). Superseded: dependency-review
+  and pip-audit flag 4.0.12, so the lock pins the patched 4.3.0 again and still
+  re-resolves with zero diff (see CHANGELOG, `[Unreleased]` → Fixed).
 
 ## Per-lane results (all green; counts vs the pre-regression baselines)
 
