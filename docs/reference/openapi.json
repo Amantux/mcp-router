@@ -1573,6 +1573,58 @@
         }
       }
     },
+    "/api/v1/policy/explain": {
+      "get": {
+        "tags": [
+          "policy"
+        ],
+        "summary": "Explain Policy",
+        "description": "Why this agent's call to this tool is allowed or denied, rule by rule.",
+        "operationId": "explain_policy_api_v1_policy_explain_get",
+        "parameters": [
+          {
+            "name": "agentId",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Agentid"
+            }
+          },
+          {
+            "name": "toolId",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Toolid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PolicyExplainOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/approvals": {
       "get": {
         "tags": [
@@ -4674,6 +4726,209 @@
         ],
         "title": "ExecutionsOut"
       },
+      "ExplainDecision": {
+        "properties": {
+          "allow": {
+            "type": "boolean",
+            "title": "Allow"
+          },
+          "requiresApproval": {
+            "type": "boolean",
+            "title": "Requiresapproval"
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason"
+          },
+          "ruleId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ruleid"
+          }
+        },
+        "type": "object",
+        "required": [
+          "allow",
+          "requiresApproval",
+          "reason",
+          "ruleId"
+        ],
+        "title": "ExplainDecision"
+      },
+      "ExplainMatch": {
+        "properties": {
+          "kind": {
+            "type": "boolean",
+            "title": "Kind"
+          },
+          "agent": {
+            "type": "boolean",
+            "title": "Agent"
+          },
+          "server": {
+            "type": "boolean",
+            "title": "Server"
+          },
+          "tool": {
+            "type": "boolean",
+            "title": "Tool"
+          }
+        },
+        "type": "object",
+        "required": [
+          "kind",
+          "agent",
+          "server",
+          "tool"
+        ],
+        "title": "ExplainMatch"
+      },
+      "ExplainRule": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "resourceKind": {
+            "type": "string",
+            "title": "Resourcekind"
+          },
+          "serverId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Serverid"
+          },
+          "toolName": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Toolname"
+          },
+          "maxOperation": {
+            "type": "string",
+            "title": "Maxoperation"
+          },
+          "requiresApproval": {
+            "type": "boolean",
+            "title": "Requiresapproval"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Createdat"
+          },
+          "match": {
+            "$ref": "#/components/schemas/ExplainMatch"
+          },
+          "ceilingCovers": {
+            "type": "boolean",
+            "title": "Ceilingcovers"
+          },
+          "verdict": {
+            "$ref": "#/components/schemas/ExplainVerdict"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "resourceKind",
+          "serverId",
+          "toolName",
+          "maxOperation",
+          "requiresApproval",
+          "createdAt",
+          "match",
+          "ceilingCovers",
+          "verdict"
+        ],
+        "title": "ExplainRule"
+      },
+      "ExplainTool": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "serverId": {
+            "type": "string",
+            "title": "Serverid"
+          },
+          "serverName": {
+            "type": "string",
+            "title": "Servername"
+          },
+          "operation": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Operation"
+          },
+          "effectiveOperation": {
+            "type": "string",
+            "title": "Effectiveoperation"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "serverId",
+          "serverName",
+          "operation",
+          "effectiveOperation"
+        ],
+        "title": "ExplainTool"
+      },
+      "ExplainVerdict": {
+        "properties": {
+          "allow": {
+            "type": "boolean",
+            "title": "Allow"
+          },
+          "requiresApproval": {
+            "type": "boolean",
+            "title": "Requiresapproval"
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason"
+          }
+        },
+        "type": "object",
+        "required": [
+          "allow",
+          "requiresApproval",
+          "reason"
+        ],
+        "title": "ExplainVerdict",
+        "description": "What one rule ALONE would decide (subset of ExplainDecision)."
+      },
       "FeedbackIn": {
         "properties": {
           "items": {
@@ -5250,6 +5505,49 @@
           "feedback"
         ],
         "title": "OverviewOut"
+      },
+      "PolicyExplainOut": {
+        "properties": {
+          "agentId": {
+            "type": "string",
+            "title": "Agentid"
+          },
+          "tool": {
+            "$ref": "#/components/schemas/ExplainTool"
+          },
+          "decision": {
+            "$ref": "#/components/schemas/ExplainDecision"
+          },
+          "rules": {
+            "items": {
+              "$ref": "#/components/schemas/ExplainRule"
+            },
+            "type": "array",
+            "title": "Rules"
+          },
+          "computedAt": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Computedat"
+          },
+          "notes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Notes"
+          }
+        },
+        "type": "object",
+        "required": [
+          "agentId",
+          "tool",
+          "decision",
+          "rules",
+          "computedAt",
+          "notes"
+        ],
+        "title": "PolicyExplainOut"
       },
       "PolicyFilteredOut": {
         "properties": {

@@ -3,11 +3,20 @@
 from __future__ import annotations
 
 import inspect
+from dataclasses import asdict
 
 import pytest
 
 from mcprouter.models import AgentPrincipal, MCPServerRecord, MCPToolRecord, PolicyRule
-from mcprouter.policy.engine import Decision, effective_operation, evaluate
+from mcprouter.policy.engine import (
+    Decision,
+    RuleMatch,
+    ceiling_covers,
+    effective_operation,
+    evaluate,
+    match_parts,
+    rule_matches,
+)
 
 
 def _principal(agent_id: str = "alice", enabled: bool = True) -> AgentPrincipal:
@@ -174,3 +183,80 @@ def test_evaluate_signature_is_score_free() -> None:
     assert params == {"principal", "server", "tool", "rules"}
     for name in params:
         assert "score" not in name and "rank" not in name and "confidence" not in name
+
+
+def test_match_parts_glob_near_miss_loses_only_tool() -> None:
+    """'list_*' must not match 'listing'; every other dimension still lines up."""
+    m = match_parts(_rule(tool_name="list_*"), "alice", "srv-1", "listing")
+    assert m == RuleMatch(kind=True, agent=True, server=True, tool=False)
+
+
+def test_match_parts_other_agent_loses_only_agent() -> None:
+    m = match_parts(_rule(agent_id="bob"), "alice", "srv-1", "list_issues")
+    assert m == RuleMatch(kind=True, agent=False, server=True, tool=True)
+
+
+def test_match_parts_server_scope_is_one_dimension_and_none_matches_any() -> None:
+    m = match_parts(_rule(server_id="srv-1"), "alice", "srv-2", "list_issues")
+    assert m == RuleMatch(kind=True, agent=True, server=False, tool=True)
+    any_server = match_parts(_rule(server_id=None), "alice", "srv-2", "list_issues")
+    assert any_server == RuleMatch(kind=True, agent=True, server=True, tool=True)
+
+
+def test_match_parts_skill_rule_against_tool_loses_only_kind() -> None:
+    rule = PolicyRule(
+        id="skill-rule",
+        agent_id="alice",
+        server_id=None,
+        tool_name=None,
+        max_operation="execute",
+        requires_approval=False,
+        resource_kind="skill",
+    )
+    m = match_parts(rule, "alice", "srv-1", "list_issues")
+    assert m == RuleMatch(kind=False, agent=True, server=True, tool=True)
+
+
+@pytest.mark.parametrize(
+    "rule,agent_id,server_id,tool_name,kind",
+    [
+        (_rule(), "alice", "srv-1", "list_issues", "tool"),
+        (_rule(tool_name="list_*"), "alice", "srv-1", "listing", "tool"),
+        (_rule(tool_name="list_*"), "alice", "srv-1", "list_issues", "tool"),
+        (_rule(agent_id="bob"), "alice", "srv-1", "list_issues", "tool"),
+        (_rule(server_id="srv-2"), "alice", "srv-1", "list_issues", "tool"),
+        (_rule(server_id="srv-1"), "alice", "srv-1", "delete_issue", "tool"),
+        (_rule(), "alice", "srv-1", "list_issues", "skill"),
+    ],
+)
+def test_rule_matches_equals_all_match_parts(
+    rule: PolicyRule, agent_id: str, server_id: str, tool_name: str, kind: str
+) -> None:
+    parts = asdict(match_parts(rule, agent_id, server_id, tool_name, kind))
+    assert rule_matches(rule, agent_id, server_id, tool_name, kind) == all(parts.values())
+
+
+@pytest.mark.parametrize(
+    "ceiling,op,ok",
+    [
+        ("read", "read", True),
+        ("read", "write", False),
+        ("read", "execute", False),
+        ("write", "read", True),
+        ("write", "write", True),
+        ("write", "execute", False),
+        ("execute", "read", True),
+        ("execute", "write", True),
+        ("execute", "execute", True),
+        ("read", "unknown", False),
+        ("write", "unknown", False),
+        ("execute", "unknown", True),
+        ("execute", None, True),
+        ("bogus", "read", False),
+        ("bogus", "write", False),
+        ("bogus", "execute", False),
+        ("bogus", "unknown", False),
+    ],
+)
+def test_ceiling_covers(ceiling: str, op: str | None, ok: bool) -> None:
+    assert ceiling_covers(ceiling, op) is ok

@@ -17,10 +17,11 @@ import { FilterDismissRegular, HistoryRegular } from "@fluentui/react-icons";
 import { Link as RouterLink } from "react-router";
 import { listExecutions } from "../api/client";
 import { FeedbackThumbs, kindOfId } from "../components/FeedbackThumbs";
-import { EXECUTION_OUTCOMES, type ExecutionOutcome } from "../api/types";
+import { EXECUTION_OUTCOMES, type ExecutionOutcome, type ExecutionRecord } from "../api/types";
 import { EmptyState, ErrorState, fmtInt, fmtMs, fmtTime, LoadingRow, OUTCOME_LABEL, OutcomeBadge, PageHeader, Pager, useCommonStyles } from "../components/common";
 import { useDebounced } from "../hooks/useDebounced";
 import { useLoader } from "../hooks/useLoader";
+import { PolicyExplainDialog } from "./PolicyExplainDialog";
 
 const PAGE_SIZE = 50;
 
@@ -29,6 +30,7 @@ export function ExecutionsPage() {
   const [agentId, setAgentId] = useState("");
   const [outcome, setOutcome] = useState<"" | ExecutionOutcome>("");
   const [offset, setOffset] = useState(0);
+  const [why, setWhy] = useState<ExecutionRecord | null>(null);
   const agent = useDebounced(agentId.trim(), 200);
   const execs = useLoader(
     "Load execution history",
@@ -106,6 +108,7 @@ export function ExecutionsPage() {
                 <TableHeaderCell className={c.num}>Latency</TableHeaderCell>
                 <TableHeaderCell>Detail</TableHeaderCell>
                 <TableHeaderCell>Feedback</TableHeaderCell>
+                <TableHeaderCell aria-label="Explain" />
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -140,11 +143,24 @@ export function ExecutionsPage() {
                       </RouterLink>
                     )}
                   </TableCell>
+                  <TableCell>
+                    {x.toolId && (
+                      <Button
+                        size="small"
+                        appearance="subtle"
+                        aria-label={`Why ${x.toolName ?? x.toolId} was ${OUTCOME_LABEL[x.outcome]}`}
+                        onClick={() => setWhy(x)}
+                      >
+                        Why?
+                      </Button>
+                    )}
+                  </TableCell>
                 </TableRow>
               ))}
             </TableBody>
           </Table>
           {page && <Pager offset={page.offset} limit={PAGE_SIZE} total={page.total} onChange={setOffset} />}
+          {why && <PolicyExplainDialog record={why} onClose={() => setWhy(null)} />}
         </>
       )}
     </>

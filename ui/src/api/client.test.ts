@@ -6,6 +6,7 @@ import {
   deleteServer,
   describeError,
   executeTool,
+  explainAccess,
   getModelsHealth,
   getTool,
   getApproval,
@@ -17,7 +18,7 @@ import {
   normaliseSimulation,
   snakeToCamel,
 } from "./client";
-import { mockFetch } from "../test/render";
+import { mockFetch, expectQuery } from "../test/render";
 
 describe("snakeToCamel", () => {
   it("converts snake_case and leaves camelCase alone", () => {
@@ -281,3 +282,63 @@ describe("getApproval (admin path)", () => {
   });
 });
 
+describe("explainAccess (GET /policy/explain)", () => {
+  it("asks for one agent's call to one tool and camelises the rule-by-rule answer", async () => {
+    const { calls } = mockFetch({
+      "GET /api/v1/policy/explain": () => ({
+        json: {
+          agent_id: "agent-a",
+          tool: {
+            id: "t1",
+            name: "list_issues",
+            server_id: "s1",
+            server_name: "github",
+            operation: "write",
+            effective_operation: "write",
+          },
+          decision: { allow: true, requires_approval: true, reason: "rule r1 requires approval", rule_id: "r1" },
+          rules: [
+            {
+              id: "r1",
+              resource_kind: "tool",
+              server_id: "s1",
+              tool_name: "list_*",
+              max_operation: "write",
+              requires_approval: true,
+              created_at: "2026-12-01T00:00:00Z",
+              match: { kind: true, agent: true, server: true, tool: true },
+              ceiling_covers: true,
+              verdict: { allow: true, requires_approval: true, reason: "rule r1 requires approval" },
+            },
+          ],
+          computed_at: "2026-12-29T10:00:00Z",
+          notes: ["Read-only: nothing was written."],
+        },
+      }),
+    });
+    const ex = await explainAccess("agent-a", "t1");
+    expectQuery(calls, "GET", "/api/v1/policy/explain", { agentId: "agent-a", toolId: "t1" });
+    expect(ex.agentId).toBe("agent-a");
+    expect(ex.computedAt).toBe("2026-12-29T10:00:00Z");
+    expect(ex.decision.ruleId).toBe("r1");
+    expect(ex.decision.requiresApproval).toBe(true);
+    expect(ex.tool.effectiveOperation).toBe("write");
+    expect(ex.rules[0].verdict.requiresApproval).toBe(true);
+    expect(ex.rules[0].ceilingCovers).toBe(true);
+    expect(ex.rules[0].createdAt).toBe("2026-12-01T00:00:00Z");
+    expect(ex.rules[0].match).toEqual({ kind: true, agent: true, server: true, tool: true });
+    // The whole rule row, camelised: no snake_case key survives the round trip.
+    expect(Object.keys(ex.rules[0]).sort()).toEqual([
+      "ceilingCovers",
+      "createdAt",
+      "id",
+      "match",
+      "maxOperation",
+      "requiresApproval",
+      "resourceKind",
+      "serverId",
+      "toolName",
+      "verdict",
+    ]);
+  });
+});

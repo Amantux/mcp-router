@@ -56,6 +56,30 @@ describe("PolicyPage", () => {
     }));
   });
 
+  it("seeds the add-rule form from the explainer's prefill and leaves the fix to the operator", async () => {
+    routes();
+    renderWithProviders(<PolicyPage />, {
+      route: "/policy",
+      state: { prefill: { agentId: "billing-bot", serverId: "srv1", toolName: "create_issue" } },
+    });
+    const form = await screen.findByRole("form", { name: "Add rule" });
+    await within(form).findByRole("option", { name: "billing-bot" });
+    expect((within(form).getByRole("combobox", { name: /Agent/ }) as HTMLSelectElement).value).toBe("billing-bot");
+    expect((within(form).getByRole("combobox", { name: "Server" }) as HTMLSelectElement).value).toBe("srv1");
+    expect((within(form).getByRole("textbox", { name: /Tool name/ }) as HTMLInputElement).value).toBe("create_issue");
+    // The operator picks the ceiling and approval: a prefill never pre-approves anything.
+    expect((within(form).getByRole("combobox", { name: "Operation ceiling" }) as HTMLSelectElement).value).toBe("read");
+    expect((within(form).getByRole("switch", { name: /Requires approval/ }) as HTMLInputElement).checked).toBe(false);
+  });
+
+  it("opens the rule handed off by editRuleId once the rules have loaded", async () => {
+    routes();
+    renderWithProviders(<PolicyPage />, { route: "/policy", state: { editRuleId: "r1" } });
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText("Edit tool rule for “billing-bot” on github")).toBeTruthy();
+    expect((within(dialog).getByRole("textbox", { name: /Tool name/ }) as HTMLInputElement).value).toBe("list_*");
+  });
+
   it("creates a principal with skill and server caps", async () => {
     const user = userEvent.setup();
     const { calls } = routes({ "POST /api/v1/principals": (b) => ({ json: { ...PRINCIPAL, ...(b as object), id: "p2", api_key: "key-once" } }) });

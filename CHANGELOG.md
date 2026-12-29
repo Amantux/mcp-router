@@ -7,6 +7,17 @@ Upgrade steps: [docs/upgrade.md](docs/upgrade.md).
 
 ## [Unreleased]
 
+### Added
+
+- `scripts/test-db.sh` (also a prerequisite of `make test-fast` and
+  `make test-full`): makes the tests' PostgreSQL server reachable and is safe
+  to re-run. It starts the compose dev database when Docker is available and
+  otherwise an embedded PostgreSQL 16 with pgvector (the `pgserver` wheel), so
+  the database-backed suite also runs where there is no Docker daemon. A bare
+  `pytest` run uses the same script when the server is not listening
+  (`tests/support/db.py`; `MCPR_AUTOSTART_TEST_DB=0` opts out), so the suite no
+  longer half-fails on a checkout with no database.
+
 ## [0.6.0] - 2026-10-09
 
 Wave 6: security posture, full-surface test coverage with meta-tests, Alembic baseline, CI restructure.

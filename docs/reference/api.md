@@ -93,6 +93,7 @@ Request bodies are limited to 1 MiB (413). Validation errors are 422 with
 | `POST` | `/api/v1/policy-rules` | ADMIN | Create Rule |  |
 | `PATCH` | `/api/v1/policy-rules/{rule_id}` | ADMIN | Patch Rule |  |
 | `DELETE` | `/api/v1/policy-rules/{rule_id}` | ADMIN | Delete Rule |  |
+| `GET` | `/api/v1/policy/explain` | ADMIN | Explain Policy | Why this agent's call to this tool is allowed or denied, rule by rule. |
 | `GET` | `/api/v1/approvals` | ADMIN | List Approvals | Newest first, at most `limit` (default 200, the old silent cap). The |
 | `POST` | `/api/v1/approvals/{approval_id}/approve` | ADMIN | Approve |  |
 | `POST` | `/api/v1/approvals/{approval_id}/deny` | ADMIN | Deny |  |
@@ -155,4 +156,4 @@ Request bodies are limited to 1 MiB (413). Validation errors are 422 with
 | `POST` | `/api/v1/tools/{tool_id}/enable` | ADMIN | Enable Tool |  |
 | `POST` | `/api/v1/tools/{tool_id}/disable` | ADMIN | Disable Tool |  |
 
-63 routes.
+64 routes.

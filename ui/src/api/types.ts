@@ -323,6 +323,47 @@ export interface RulePatch {
   requiresApproval?: boolean;
 }
 
+/** routes_policy.ExplainVerdict: the engine's Decision, verbatim. */
+export interface ExplainVerdict {
+  allow: boolean;
+  requiresApproval: boolean;
+  reason: string;
+}
+
+/** routes_policy.ExplainMatch: which dimensions of a rule matched this request. */
+export interface RuleMatchMarks {
+  kind: boolean;
+  agent: boolean;
+  server: boolean;
+  tool: boolean;
+}
+
+/** routes_policy.ExplainRule: one rule of the agent's, judged on its own. */
+export interface ExplainRule {
+  id: string;
+  resourceKind: string;
+  serverId: string | null;
+  toolName: string | null;
+  maxOperation: string;
+  requiresApproval: boolean;
+  createdAt: string;
+  match: RuleMatchMarks;
+  /** Whether the rule's ceiling permits the tool's effective operation. */
+  ceilingCovers: boolean;
+  verdict: ExplainVerdict;
+}
+
+/** routes_policy.PolicyExplainOut: why an agent's call to a tool is allowed or denied. */
+export interface PolicyExplain {
+  agentId: string;
+  tool: { id: string; name: string; serverId: string; serverName: string; operation: string; effectiveOperation: string };
+  /** The authoritative verdict; ruleId names the rule that decided it (null if none). */
+  decision: ExplainVerdict & { ruleId: string | null };
+  rules: ExplainRule[];
+  computedAt: string;
+  notes: string[];
+}
+
 // -------------------------------------------------------------- execution
 /** execution/manager.py statuses (ExecutionResult.status). */
 export type ExecutionStatus =
