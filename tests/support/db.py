@@ -10,17 +10,26 @@
 
 Creating databases needs CREATEDB on the server (the compose/CI ``mcprouter``
 role is a superuser). Admin statements are serialised with an advisory lock so
-workers never clone while the template is being rebuilt. If the server is
-unreachable, ``state.ok`` is False: ``db``-marked tests skip, or fail when
-``MCPR_REQUIRE_DB=1`` (see tests/conftest.py).
+workers never clone while the template is being rebuilt.
+
+When the server is not listening at all, ``provision`` runs the repo's
+``scripts/test-db.sh`` once (compose db if Docker works, else an embedded
+PostgreSQL 16 + pgvector; the same script ``make db-test`` runs) and retries.
+If it still cannot connect, ``state.ok`` is False: ``db``-marked tests skip, or
+fail when ``MCPR_REQUIRE_DB=1`` (see tests/conftest.py). Set
+``MCPR_AUTOSTART_TEST_DB=0`` to leave a missing server alone.
 """
 
 from __future__ import annotations
 
 import os
 import re
+import shutil
+import subprocess
+import sys
 from collections.abc import Iterator
 from dataclasses import dataclass
+from pathlib import Path
 
 import psycopg
 import pytest
@@ -177,19 +186,67 @@ def point_env_at_worker_db() -> None:
     os.environ["MCPR_DATABASE_URL"] = TEST_DB_URL
 
 
+def _provision(*, controller: bool, build: bool) -> None:
+    if controller or build:
+        build_template()
+    if not controller:
+        clone_worker_db()
+
+
+#: The provisioning script ``make db-test`` runs; shared so there is one way to
+#: obtain a server (CI's service, the compose db, or an embedded PostgreSQL).
+TEST_DB_SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "test-db.sh"
+#: A cold embedded run downloads the pgserver wheel and initdbs a cluster.
+AUTOSTART_TIMEOUT_S = 600
+
+
+def _autostart() -> str:
+    """Make the server reachable by running ``scripts/test-db.sh``.
+
+    Returns "" when the script succeeded (or had nothing to do, e.g. the URL
+    names a remote host) and a short reason otherwise."""
+    if os.environ.get("MCPR_AUTOSTART_TEST_DB") == "0":
+        return "autostart disabled (MCPR_AUTOSTART_TEST_DB=0)"
+    bash = shutil.which("bash")
+    if bash is None or not TEST_DB_SCRIPT.is_file():
+        return "no scripts/test-db.sh to start a server with"
+    try:
+        done = subprocess.run(
+            [bash, str(TEST_DB_SCRIPT)],
+            env={**os.environ, "TEST_DB_PYTHON": sys.executable},
+            capture_output=True,
+            text=True,
+            timeout=AUTOSTART_TIMEOUT_S,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return f"scripts/test-db.sh could not run ({type(exc).__name__})"
+    if done.returncode != 0:
+        lines = (done.stderr or done.stdout).strip().splitlines()
+        return f"scripts/test-db.sh failed (exit {done.returncode}): {lines[-1] if lines else 'no output'}"
+    return ""
+
+
 def provision(*, controller: bool, build: bool) -> None:
     """Called from ``pytest_configure``. ``controller``: xdist controller (builds
     the template, runs no tests). ``build``: this process must build the
-    template itself (serial run)."""
+    template itself (serial run).
+
+    A server that is simply not up is started once from the repo's script: the
+    suite that tests the database should not require a manual step first."""
     try:
-        if controller or build:
-            build_template()
-        if not controller:
-            clone_worker_db()
+        _provision(controller=controller, build=build)
     except (psycopg.Error, OSError) as exc:
         state.ok = False
         state.reason = f"test database unavailable ({type(exc).__name__})"
-        return
+        problem = _autostart()
+        if problem:
+            state.reason = f"{state.reason}: {problem}"
+            return
+        try:
+            _provision(controller=controller, build=build)
+        except (psycopg.Error, OSError) as retry:
+            state.reason = f"test database unavailable ({type(retry).__name__})"
+            return
     state.ok = True
     state.reason = ""
 
