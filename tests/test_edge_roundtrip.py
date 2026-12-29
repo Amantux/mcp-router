@@ -15,6 +15,10 @@ from mcprouter.inference.remote_systemone import RemoteAuthError, RemoteSystemOn
 from tests.support.edge import KEY
 from tests.support.edge_app import PATH, served_edge
 
+from .conftest import requires_db
+
+pytestmark = requires_db
+
 STATE = "user wants to read a file from the repository and summarize it"
 OPTS = ["read_file", "send_email", "delete_repo"]
 LEVELS = ["none", "low", "medium", "high"]

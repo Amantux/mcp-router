@@ -127,7 +127,7 @@ const EXPORTS = parseClient(CLIENT);
 const CLIENT_EXPORT_ALLOW: Record<string, string> = {
   API_BASE: "path prefix constant; every request test exercises it",
   METRICS_URL: "a link target (HealthPage), not a request",
-  isAbort: "predicate used inside useLoader/ApprovalTracker; abort paths are covered by the useLoader supersede test",
+  isAbort: "predicate used inside useLoader/useRuleImpact/ApprovalTracker; abort paths are covered by the useLoader supersede test",
   isAdminAuthError: "predicate used by Notifications; 401/403 suppression is covered by auth.test.tsx",
   normaliseTool: "applied inside getTool/listTools, which are tested",
   mapModelsHealth: "applied inside getModelsHealth, which is tested",
@@ -190,6 +190,8 @@ const RESPONSE_CONTRACTS: { id: string; op: string; steps: string[] }[] = [
   { id: "wasted.kind", op: "GET /api/v1/analytics/suggestions", steps: ["wastedExposure", "[]", "kind"] },
   { id: "wasted.unhelpful", op: "GET /api/v1/analytics/suggestions", steps: ["wastedExposure", "[]", "unhelpful"] },
   { id: "activate.result", op: "POST /api/v1/skills/{skill_id}/activate", steps: ["recordId"] },
+  { id: "policyPreview.agent", op: "POST /api/v1/policy-rules/preview", steps: ["agent", "addedSample"] },
+  { id: "policyPreview.leavesEmpty", op: "POST /api/v1/policy-rules/preview", steps: ["agent", "leavesEmpty"] },
 ];
 
 describe("MT-4 client <-> OpenAPI contract", () => {

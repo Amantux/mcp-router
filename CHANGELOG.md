@@ -7,6 +7,12 @@ Upgrade steps: [docs/upgrade.md](docs/upgrade.md).
 
 ## [Unreleased]
 
+### Added
+
+- `POST /api/v1/policy-rules/preview` (admin): the advisory, read-only impact
+  of creating, patching or deleting one policy rule for its agent, decided by
+  the same matcher as the live evaluator and never an authorization input.
+
 ## [0.6.0] - 2026-10-09
 
 Wave 6: security posture, full-surface test coverage with meta-tests, Alembic baseline, CI restructure.

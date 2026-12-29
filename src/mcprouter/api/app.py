@@ -89,12 +89,24 @@ def _quiet_client_loggers() -> None:
 
 
 def create_app(
-    settings: Settings | None = None, *, env: Mapping[str, str] | None = None
+    settings: Settings | None = None,
+    *,
+    env: Mapping[str, str] | None = None,
+    prepare_schema: bool = True,
 ) -> FastAPI:
     """Auth reads the admin token from `settings.admin_token` (env or
     MCPR_ADMIN_TOKEN_FILE, length-checked; auth.config.SecurityConfig.build).
     `env` is only its fallback for Settings built without one; defaults to
-    os.environ. Tests pass an explicit mapping (pure)."""
+    os.environ. Tests pass an explicit mapping (pure).
+
+    `prepare_schema=False` builds the router surface without touching the
+    database (no migration, no registry/routing indexes, no security tables or
+    env principals). Generated-docs introspection (scripts/gen_openapi.py,
+    scripts/gen_api_docs.py) needs exactly that: the committed reference is a
+    function of the code, so it must not depend on the revision — or the
+    reachability — of whatever database MCPR_DATABASE_URL names. The app is
+    never served with it (a request would find no schema).
+    """
     settings = settings or Settings.from_env()
     env = os.environ if env is None else env
     configure_logging(settings)
@@ -148,9 +160,10 @@ def create_app(
     app = FastAPI(title="MCP Router", version=__version__, docs_url="/docs", lifespan=lifespan)
     install_error_handlers(app)  # app-wide handlers (E2); /route 422 stays in routes_route
     engine = make_engine(settings)
-    init_db(engine)  # Base + approval_requests + eval_results (Alembic deferred)
-    init_registry(engine)  # FTS + dedup-pair indexes (idempotent)
-    ensure_skill_keyword_index(engine)  # skills FTS leg (idempotent)
+    if prepare_schema:
+        init_db(engine)  # Base + approval_requests + eval_results (Alembic deferred)
+        init_registry(engine)  # FTS + dedup-pair indexes (idempotent)
+        ensure_skill_keyword_index(engine)  # skills FTS leg (idempotent)
     factory = make_session_factory(engine)
     app.state.settings = settings
     app.state.engine = engine
@@ -159,7 +172,7 @@ def create_app(
 
     # Auth: dev mode only when agent keys, admin token AND principals are all
     # absent — deps_auth logs the per-request `auth.dev_mode` warning.
-    security = configure_security(app, env)
+    security = configure_security(app, env, prepare_schema=prepare_schema)
     if security.dev_mode_possible:
         log.warning(
             "No MCPR_AGENT_KEYS and no MCPR_ADMIN_TOKEN: auth is DISABLED while no agent "
@@ -203,7 +216,7 @@ def create_app(
     decision_model = DeadlineDecisionModel.for_engine(inference, settings.decision_timeout_s)
     app.state.decision_model = decision_model
     pipeline = RoutePipeline(factory, HybridRetriever(factory, embedder), decision_model, settings)
-    install_routing(app, pipeline, scope_resolver=scope_resolver)
+    install_routing(app, pipeline, scope_resolver=scope_resolver, prepare_schema=prepare_schema)
 
     def route_fn(request: RouteRequest) -> RouteResult:
         # The gateway redacts the query before calling this (find_tools).

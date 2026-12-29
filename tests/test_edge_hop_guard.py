@@ -9,6 +9,8 @@ from mcprouter.api.routes_decision import parse_hop
 from mcprouter.inference.remote_systemone import DECISION_HOP, RemoteSystemOneModel
 from tests.support.edge_app import AUTH, PATH, edge_client, served_edge
 
+from .conftest import requires_db
+
 BODY = {"state": "s", "questions": {"q0": {"type": "noul", "instructions": "x"}}}
 
 
@@ -22,6 +24,7 @@ class _Spy:
         raise AssertionError(f"model touched: {attr}")
 
 
+@requires_db
 @pytest.mark.parametrize("hop", ["1", "7", "junk"])
 def test_edge_refuses_forwarded_hop_before_any_model_call(hop: str) -> None:
     remote = {"decision_backend": "remote", "decision_endpoint": "http://other.invalid:9/x"}
@@ -40,6 +43,7 @@ MALFORMED_HOPS: list[bytes] = [b"\xb2", b"\xb9", b"9" * 5000, b"-1", b"1.0", b"0
 REFUSED = "decision edge refused: request already forwarded by a router"
 
 
+@requires_db
 @pytest.mark.parametrize(
     ("backend", "expected"),
     [
@@ -91,6 +95,7 @@ def test_parse_hop_table(raw: str | None, hop: int) -> None:
     assert parse_hop(raw) == hop
 
 
+@requires_db
 @pytest.mark.parametrize("hop", ["0", "1"])
 def test_one_hop_to_a_local_decider_is_served(hop: str) -> None:
     with edge_client() as (_, client):

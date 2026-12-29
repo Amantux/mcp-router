@@ -1,12 +1,30 @@
 import { describe, expect, it, vi } from "vitest";
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { mockFetch, renderWithProviders } from "../test/render";
+import { callsTo, mockFetch, renderWithProviders } from "../test/render";
 import { PolicyPage } from "./PolicyPage";
 
+const API = "/api/v1";
 const PRINCIPAL = { id: "p1", agent_id: "billing-bot", enabled: true, max_tools: 8, max_servers: null, max_skills: 3, created_at: "2026-10-01T00:00:00Z" };
 const TOOL_RULE = { id: "r1", agent_id: "billing-bot", resource_kind: "tool", server_id: "srv1", tool_name: "list_*", max_operation: "read", requires_approval: false, created_at: "2026-10-01T00:00:00Z" };
 const SKILL_RULE = { id: "r2", agent_id: "billing-bot", resource_kind: "skill", server_id: "src1", tool_name: null, max_operation: "read", requires_approval: true, created_at: "2026-10-01T00:00:00Z" };
+
+/** Wire-shaped preview agent; camelized by the client like every response. */
+const previewAgent = (over: Record<string, unknown> = {}) => ({
+  agent_id: "billing-bot",
+  name: "billing-bot",
+  enabled: true,
+  current: 1,
+  added: 0,
+  removed: 0,
+  added_sample: [],
+  removed_sample: [],
+  approval_added: 0,
+  approval_removed: 0,
+  leaves_empty: false,
+  ...over,
+});
+const previewBody = (agent: Record<string, unknown> = previewAgent()) => ({ supported: true, note: null, truncated: false, agent });
 
 function routes(extra: Parameters<typeof mockFetch>[0] = {}) {
   return mockFetch({
@@ -14,6 +32,8 @@ function routes(extra: Parameters<typeof mockFetch>[0] = {}) {
     "GET /api/v1/policy-rules": () => ({ json: [TOOL_RULE, SKILL_RULE] }),
     "GET /api/v1/servers": () => ({ json: [{ id: "srv1", name: "github" }] }),
     "GET /api/v1/skill-sources": () => ({ json: [{ id: "src1", name: "team-skills" }] }),
+    // Every add/edit/delete flow previews first; zeros keep existing saves one-click.
+    "POST /api/v1/policy-rules/preview": () => ({ json: previewBody() }),
     ...extra,
   });
 }
@@ -105,6 +125,113 @@ describe("PolicyPage", () => {
     await user.click(within(reveal).getByRole("button", { name: "I've stored the key" }));
     await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
     expect(screen.queryByDisplayValue("key-once")).toBeNull();
+  });
+
+  it("add: previews the new rule and needs an explicit second click when tools are removed", async () => {
+    const user = userEvent.setup();
+    const { calls } = routes({
+      "POST /api/v1/policy-rules": (b) => ({ json: { ...TOOL_RULE, ...(b as object), id: "r3" } }),
+      "POST /api/v1/policy-rules/preview": () => ({ json: previewBody(previewAgent({ added: 1, removed: 1 })) }),
+    });
+    renderWithProviders(<PolicyPage />, { route: "/policy" });
+    const form = await screen.findByRole("form", { name: "Add rule" });
+    await within(form).findByRole("option", { name: "billing-bot" });
+    await user.selectOptions(within(form).getByRole("combobox", { name: /Agent/ }), "billing-bot");
+    await waitFor(() => expect(document.body.textContent).toContain("billing-bot: +1 −1"));
+    expect(callsTo(calls, "POST", `${API}/policy-rules/preview`)[0]?.body).toEqual({
+      mode: "create",
+      rule: { agentId: "billing-bot", resourceKind: "tool", serverId: null, toolName: null, maxOperation: "read", requiresApproval: false },
+    });
+    await user.click(within(form).getByRole("button", { name: "Add rule" }));
+    expect(callsTo(calls, "POST", `${API}/policy-rules`)).toHaveLength(0);
+    await user.click(within(form).getByRole("button", { name: "Add rule anyway (removes 1)" }));
+    await waitFor(() => expect(callsTo(calls, "POST", `${API}/policy-rules`)).toHaveLength(1));
+  });
+
+  it("edit: renders the impact line and requires a second click when tools are removed", async () => {
+    const user = userEvent.setup();
+    const { calls } = routes({
+      "PATCH /api/v1/policy-rules/r1": (b) => ({ json: { ...TOOL_RULE, ...(b as object) } }),
+      "POST /api/v1/policy-rules/preview": () => ({
+        json: previewBody(
+          previewAgent({ added: 2, removed: 1, added_sample: ["github.list_issues", "github.get_issue"], removed_sample: ["github.delete_repo"] }),
+        ),
+      }),
+    });
+    renderWithProviders(<PolicyPage />, { route: "/policy" });
+    await user.click(await screen.findByRole("button", { name: "Edit rule billing-bot · tool · github · list_*" }));
+    const dialog = await screen.findByRole("dialog");
+    await waitFor(() => expect(dialog.textContent).toContain("billing-bot: +2 −1"));
+    expect(dialog.textContent).toContain("added github.list_issues, github.get_issue");
+    expect(dialog.textContent).toContain("removed github.delete_repo");
+    await user.click(within(dialog).getByRole("button", { name: "Save rule" }));
+    expect(callsTo(calls, "PATCH", `${API}/policy-rules/r1`)).toHaveLength(0);
+    await user.click(within(dialog).getByRole("button", { name: "Save anyway (removes 1)" }));
+    await waitFor(() =>
+      expect(callsTo(calls, "PATCH", `${API}/policy-rules/r1`)[0]?.body).toEqual({ toolName: "list_*", maxOperation: "read", requiresApproval: false }),
+    );
+  });
+
+  it("edit: saves in one click when nothing is removed, with today's PATCH body", async () => {
+    const user = userEvent.setup();
+    const { calls } = routes({ "PATCH /api/v1/policy-rules/r1": (b) => ({ json: { ...TOOL_RULE, ...(b as object) } }) });
+    renderWithProviders(<PolicyPage />, { route: "/policy" });
+    await user.click(await screen.findByRole("button", { name: "Edit rule billing-bot · tool · github · list_*" }));
+    const dialog = await screen.findByRole("dialog");
+    await waitFor(() => expect(dialog.textContent).toContain("billing-bot: no change"));
+    expect(within(dialog).queryByRole("button", { name: /Save anyway/ })).toBeNull();
+    await user.clear(within(dialog).getByRole("textbox", { name: /Tool name/ }));
+    await user.selectOptions(within(dialog).getByRole("combobox", { name: /Operation ceiling/ }), "write");
+    await user.click(within(dialog).getByRole("switch", { name: "Requires approval" }));
+    await user.click(within(dialog).getByRole("button", { name: "Save rule" }));
+    await waitFor(() =>
+      expect(callsTo(calls, "PATCH", `${API}/policy-rules/r1`)[0]?.body).toEqual({ toolName: null, maxOperation: "write", requiresApproval: true }),
+    );
+  });
+
+  it("edit: a skill rule shows the preview note and still saves in one click", async () => {
+    const user = userEvent.setup();
+    const { calls } = routes({
+      "PATCH /api/v1/policy-rules/r2": (b) => ({ json: { ...SKILL_RULE, ...(b as object) } }),
+      "POST /api/v1/policy-rules/preview": () => ({ json: { supported: false, note: "skill rules are not previewed yet", truncated: false, agent: null } }),
+    });
+    renderWithProviders(<PolicyPage />, { route: "/policy" });
+    await user.click(await screen.findByRole("button", { name: "Edit rule billing-bot · skill · team-skills · any" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(await within(dialog).findByText("skill rules are not previewed yet")).toBeTruthy();
+    await user.click(within(dialog).getByRole("button", { name: "Save rule" }));
+    await waitFor(() =>
+      expect(callsTo(calls, "PATCH", `${API}/policy-rules/r2`)[0]?.body).toEqual({ toolName: null, maxOperation: "read", requiresApproval: true }),
+    );
+  });
+
+  it("delete: previews the impact and warns when the agent loses its last tool", async () => {
+    const user = userEvent.setup();
+    const { calls } = routes({
+      "DELETE /api/v1/policy-rules/r1": () => ({ status: 204 }),
+      "POST /api/v1/policy-rules/preview": () => ({
+        json: previewBody(previewAgent({ removed: 1, removed_sample: ["github.list_issues"], leaves_empty: true })),
+      }),
+    });
+    renderWithProviders(<PolicyPage />, { route: "/policy" });
+    await user.click(await screen.findByRole("button", { name: "Delete rule billing-bot · tool · github · list_*" }));
+    const dialog = await screen.findByRole("dialog");
+    await waitFor(() => expect(dialog.textContent).toContain("loses its last 1 permitted tool"));
+    expect(dialog.textContent).toContain("loses whatever this rule allowed");
+    await user.click(within(dialog).getByRole("button", { name: "Delete rule" }));
+    await waitFor(() => expect(callsTo(calls, "DELETE", `${API}/policy-rules/r1`)).toHaveLength(1));
+  });
+
+  it("edit: an approval-only change says so instead of no change", async () => {
+    const user = userEvent.setup();
+    routes({
+      "POST /api/v1/policy-rules/preview": () => ({ json: previewBody(previewAgent({ approval_added: 1 })) }),
+    });
+    renderWithProviders(<PolicyPage />, { route: "/policy" });
+    await user.click(await screen.findByRole("button", { name: "Edit rule billing-bot · tool · github · list_*" }));
+    const dialog = await screen.findByRole("dialog");
+    await waitFor(() => expect(dialog.textContent).toContain("1 now requires approval"));
+    expect(dialog.textContent).not.toContain("no change");
   });
 });
 
