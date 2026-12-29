@@ -91,19 +91,27 @@ def __getattr__(name: str) -> Any:
     raise AttributeError(name)
 
 
-def configure_security(app: Any, env: Mapping[str, str]) -> SecurityConfig:
+def configure_security(
+    app: Any, env: Mapping[str, str], *, prepare_schema: bool = True
+) -> SecurityConfig:
     """Integrator entrypoint, called once in create_app AFTER app.state.settings,
     .engine and .session_factory exist: creates the gateway-owned tables,
     bootstraps env principals (hash only) and installs app.state.security.
-    Raises AgentKeysConfigError on bad config (fail loudly at startup)."""
+    Raises AgentKeysConfigError on bad config (fail loudly at startup).
+
+    `prepare_schema=False` builds and installs the same config but writes
+    nothing: no tables, no principals. Only an app that is never served (route
+    and OpenAPI introspection, scripts/gen_*.py) may ask for that.
+    """
     from mcprouter.execution.models import init_security_db  # local: keep api->execution lazy
 
     settings: Settings = app.state.settings
     config = SecurityConfig.build(settings, env)
-    init_security_db(app.state.engine)
-    with app.state.session_factory() as session:
-        bootstrap_principals(session, settings, config)
-        session.commit()
+    if prepare_schema:
+        init_security_db(app.state.engine)
+        with app.state.session_factory() as session:
+            bootstrap_principals(session, settings, config)
+            session.commit()
     app.state.security = config
     return config
 

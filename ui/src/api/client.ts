@@ -44,6 +44,8 @@ import type {
   PrincipalPatch,
   RotatedKey,
   RulePatch,
+  RulePreview,
+  RulePreviewRequest,
   SkillVersionRow,
   DedupStatus,
   DuplicateSuggestion,
@@ -571,6 +573,15 @@ export function updateRule(id: string, patch: RulePatch): Promise<PolicyRule> {
 
 export async function deleteRule(id: string): Promise<void> {
   await request("DELETE", `${API_BASE}/policy-rules/${encodeURIComponent(id)}`);
+}
+
+/**
+ * POST /policy-rules/preview: advisory impact of a create, patch or delete of
+ * one rule. Read-only; the live evaluator stays authoritative. `signal` aborts
+ * a superseded preview as the form changes.
+ */
+export function previewRule(body: RulePreviewRequest, signal?: AbortSignal): Promise<RulePreview> {
+  return request("POST", `${API_BASE}/policy-rules/preview`, { body, signal });
 }
 
 // -------------------------------------------------------------- identity

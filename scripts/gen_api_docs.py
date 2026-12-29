@@ -54,7 +54,11 @@ def build(database_url: str | None = None) -> str:
     from mcprouter.settings import Settings
 
     url = database_url or Settings.from_env().database_url
-    app = create_app(Settings(database_url=url), env={"MCPR_ADMIN_TOKEN": "x" * 40})
+    # prepare_schema=False: the reference is a function of the code, so building
+    # it never migrates (or connects to) the database MCPR_DATABASE_URL names.
+    app = create_app(
+        Settings(database_url=url), env={"MCPR_ADMIN_TOKEN": "x" * 40}, prepare_schema=False
+    )
     ops: dict[str, Any] = app.openapi()["paths"]
     by_tag: dict[str, list[str]] = {}
     for r in api_routes(app):

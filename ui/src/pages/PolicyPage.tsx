@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Badge,
   Button,
@@ -27,8 +27,8 @@ import {
   tokens,
 } from "@fluentui/react-components";
 import { AddRegular, CopyRegular, DeleteRegular, EditRegular, KeyResetRegular, ShieldKeyholeRegular } from "@fluentui/react-icons";
-import { createPrincipal, createRule, deletePrincipal, deleteRule, listPrincipals, listRules, listServers, listSkillSources, rotatePrincipalKey, updatePrincipal, updateRule } from "../api/client";
-import { CEILINGS, DEFAULT_MAX_SKILLS, DEFAULT_MAX_TOOLS, type CreatedPrincipal, type OperationCeiling, type PolicyRule, type Principal } from "../api/types";
+import { createPrincipal, createRule, deletePrincipal, deleteRule, isAbort, listPrincipals, listRules, listServers, listSkillSources, previewRule, rotatePrincipalKey, updatePrincipal, updateRule } from "../api/client";
+import { CEILINGS, DEFAULT_MAX_SKILLS, DEFAULT_MAX_TOOLS, type CreatedPrincipal, type OperationCeiling, type PolicyRule, type Principal, type RulePatch, type RulePreview, type RulePreviewRequest } from "../api/types";
 import { ConfirmDialog, EmptyState, ErrorState, fmtInt, fmtTime, LoadingRow, PageHeader, useCommonStyles } from "../components/common";
 import { useNotify } from "../components/Notifications";
 import { useLoader } from "../hooks/useLoader";
@@ -39,6 +39,87 @@ const useStyles = makeStyles({
   form: { display: "flex", flexDirection: "column", gap: tokens.spacingVerticalM },
   keyRow: { display: "flex", gap: tokens.spacingHorizontalS },
 });
+
+/** Wait for typing to settle before asking the backend for an advisory preview. */
+const IMPACT_DEBOUNCE_MS = 250;
+/** Sample labels shown per direction; the backend sends at most 10. */
+const IMPACT_SAMPLE = 3;
+/** Mirrors policy/impact.MAX_CANDIDATES: the backend caps the tool scan here. */
+const IMPACT_SCAN_CAP = 1000;
+
+/**
+ * Advisory impact of one rule write, refetched (debounced) as `req` changes.
+ * Superseded requests are aborted and their responses ignored; a failure
+ * renders nothing, because a preview must never block the save.
+ */
+function useRuleImpact(req: RulePreviewRequest | null): RulePreview | undefined {
+  const [preview, setPreview] = useState<RulePreview>();
+  const key = req === null ? "" : JSON.stringify(req);
+  const reqRef = useRef(req);
+  reqRef.current = req;
+  useEffect(() => {
+    if (!key) {
+      setPreview(undefined);
+      return;
+    }
+    const body = reqRef.current;
+    if (!body) return;
+    const ctrl = new AbortController();
+    setPreview(undefined);
+    const timer = setTimeout(() => {
+      previewRule(body, ctrl.signal)
+        .then((p) => {
+          if (!ctrl.signal.aborted) setPreview(p);
+        })
+        .catch((e: unknown) => {
+          if (!ctrl.signal.aborted && !isAbort(e)) setPreview(undefined);
+        });
+    }, IMPACT_DEBOUNCE_MS);
+    return () => {
+      clearTimeout(timer);
+      ctrl.abort();
+    };
+  }, [key]);
+  return preview;
+}
+
+/**
+ * One compact, shared line for a rule's impact: the affected agent and its
+ * counts, approval flips, sample tool names, and the scan-cap note. A skill
+ * rule's note replaces the line; a lock-out is a prominent warning.
+ */
+function RuleImpactLine({ preview }: { preview: RulePreview | undefined }) {
+  const c = useCommonStyles();
+  if (!preview) return null;
+  if (!preview.supported) return preview.note ? <Caption1 className={c.muted}>{preview.note}</Caption1> : null;
+  const a = preview.agent;
+  if (!a) return null;
+  if (a.leavesEmpty) {
+    return (
+      <MessageBar intent="warning">
+        <MessageBarBody>
+          “{a.name}” loses its last {fmtInt(a.removed)} permitted {a.removed === 1 ? "tool" : "tools"}: it will have no tool access after this change.
+        </MessageBarBody>
+      </MessageBar>
+    );
+  }
+  const approvals: string[] = [];
+  if (a.approvalAdded > 0) approvals.push(`${fmtInt(a.approvalAdded)} now ${a.approvalAdded === 1 ? "requires" : "require"} approval`);
+  if (a.approvalRemoved > 0) approvals.push(`${fmtInt(a.approvalRemoved)} no longer ${a.approvalRemoved === 1 ? "requires" : "require"} approval`);
+  const sample = (names: string[]) => names.slice(0, IMPACT_SAMPLE).join(", ") + (names.length > IMPACT_SAMPLE ? ", …" : "");
+  if (a.added === 0 && a.removed === 0 && approvals.length === 0) {
+    return <Caption1 className={c.muted}>{a.name}: no change</Caption1>;
+  }
+  return (
+    <Caption1>
+      <strong>{a.name}</strong>: +{fmtInt(a.added)} −{fmtInt(a.removed)}
+      {approvals.map((text) => ` · ${text}`)}
+      {a.addedSample.length > 0 && ` · added ${sample(a.addedSample)}`}
+      {a.removedSample.length > 0 && ` · removed ${sample(a.removedSample)}`}
+      {preview.truncated && <span className={c.muted}> · first {fmtInt(IMPACT_SCAN_CAP)} tools only</span>}
+    </Caption1>
+  );
+}
 
 function CreatePrincipalDialog({ open, onClose, onCreated }: { open: boolean; onClose: () => void; onCreated: (p: CreatedPrincipal) => void }) {
   const s = useStyles();
@@ -209,13 +290,26 @@ function EditRuleDialog({
   const [ceiling, setCeiling] = useState<OperationCeiling>(rule?.maxOperation ?? "read");
   const [approval, setApproval] = useState(rule?.requiresApproval ?? false);
   const [pending, setPending] = useState(false);
+  const [confirmed, setConfirmed] = useState(false);
+  const patch = useMemo<RulePatch>(() => {
+    // Exactly what updateRule sends: serverId only when the target changed.
+    const retarget = rule && targetId !== (rule.serverId ?? "") ? { serverId: targetId || null } : {};
+    return { ...retarget, toolName: toolName.trim() || null, maxOperation: ceiling, requiresApproval: approval };
+  }, [rule, targetId, toolName, ceiling, approval]);
+  const previewReq = useMemo<RulePreviewRequest | null>(() => (rule ? { mode: "patch", ruleId: rule.id, patch } : null), [rule, patch]);
+  const preview = useRuleImpact(previewReq);
+  const removal = preview?.supported ? (preview.agent?.removed ?? 0) : 0;
+  useEffect(() => setConfirmed(false), [previewReq]);
   if (!rule) return null;
   const kind = rule.resourceKind === "skill" ? "skill" : "tool";
   const submit = async () => {
+    if (removal > 0 && !confirmed) {
+      setConfirmed(true);
+      return;
+    }
     setPending(true);
     try {
-      const retarget = targetId !== (rule.serverId ?? "") ? { serverId: targetId || null } : {};
-      await updateRule(rule.id, { ...retarget, toolName: toolName.trim() || null, maxOperation: ceiling, requiresApproval: approval });
+      await updateRule(rule.id, patch);
       const newTarget = targetId === (rule.serverId ?? "") ? target : (targets.find((t) => t.id === targetId)?.name ?? (kind === "skill" ? "any source" : "any server"));
       notify.success(`Updated the ${kind} rule for “${rule.agentId}” on ${newTarget}`);
       onSaved();
@@ -274,13 +368,14 @@ function EditRuleDialog({
                 </Select>
               </Field>
               <Switch checked={approval} onChange={(_, d) => setApproval(d.checked)} label="Requires approval" />
+              <RuleImpactLine preview={preview} />
             </DialogContent>
             <DialogActions>
               <Button appearance="secondary" onClick={onClose} disabled={pending}>
                 Cancel
               </Button>
               <Button appearance="primary" type="submit" disabled={pending}>
-                {pending ? "Saving…" : "Save rule"}
+                {pending ? "Saving…" : confirmed && removal > 0 ? `Save anyway (removes ${fmtInt(removal)})` : "Save rule"}
               </Button>
             </DialogActions>
           </DialogBody>
@@ -477,10 +572,40 @@ export function PolicyPage() {
   const [ruleApproval, setRuleApproval] = useState(false);
   const [ruleError, setRuleError] = useState<string>();
   const [rulePending, setRulePending] = useState(false);
+  const [ruleConfirmed, setRuleConfirmed] = useState(false);
+  // Only a tool rule has a measurable impact; a skill rule (or no agent) sends no preview.
+  const rulePreviewReq = useMemo<RulePreviewRequest | null>(
+    () =>
+      ruleAgent && ruleKind === "tool"
+        ? {
+            mode: "create",
+            rule: {
+              agentId: ruleAgent,
+              resourceKind: "tool",
+              serverId: ruleServer || null,
+              toolName: ruleTool.trim() || null,
+              maxOperation: ruleCeiling,
+              requiresApproval: ruleApproval,
+            },
+          }
+        : null,
+    [ruleAgent, ruleKind, ruleServer, ruleTool, ruleCeiling, ruleApproval],
+  );
+  const rulePreview = useRuleImpact(rulePreviewReq);
+  const ruleRemoval = rulePreview?.supported ? (rulePreview.agent?.removed ?? 0) : 0;
+  // Any form change invalidates a pending "add anyway" confirmation.
+  useEffect(() => setRuleConfirmed(false), [rulePreviewReq]);
+
+  const delRulePreviewReq = useMemo<RulePreviewRequest | null>(() => (delRule ? { mode: "delete", ruleId: delRule.id } : null), [delRule]);
+  const delRulePreview = useRuleImpact(delRulePreviewReq);
 
   const addRule = async () => {
     if (!ruleAgent) {
       setRuleError("Choose the agent this rule allows.");
+      return;
+    }
+    if (ruleRemoval > 0 && !ruleConfirmed) {
+      setRuleConfirmed(true);
       return;
     }
     setRuleError(undefined);
@@ -639,9 +764,10 @@ export function PolicyPage() {
           <Switch checked={ruleApproval} onChange={(_, d) => setRuleApproval(d.checked)} label="Requires approval" />
         </Field>
         <Button type="submit" disabled={rulePending}>
-          {rulePending ? "Adding…" : "Add rule"}
+          {rulePending ? "Adding…" : ruleConfirmed && ruleRemoval > 0 ? `Add rule anyway (removes ${fmtInt(ruleRemoval)})` : "Add rule"}
         </Button>
       </form>
+      <RuleImpactLine preview={rulePreview} />
       {rules.loading && !rules.data ? (
         <LoadingRow label="Loading rules…" />
       ) : rules.failed && !rules.data ? (
@@ -726,7 +852,12 @@ export function PolicyPage() {
       <ConfirmDialog
         open={delRule !== null}
         title={delRule ? `Delete rule ${ruleLabel(delRule)}?` : ""}
-        body={`“${delRule?.agentId ?? ""}” loses whatever this rule allowed (deny by default). Other rules for the agent are unchanged.`}
+        body={
+          <>
+            <RuleImpactLine preview={delRulePreview} />
+            <div>{`“${delRule?.agentId ?? ""}” loses whatever this rule allowed (deny by default). Other rules for the agent are unchanged.`}</div>
+          </>
+        }
         confirmLabel="Delete rule"
         pendingLabel="Deleting…"
         pending={acting}

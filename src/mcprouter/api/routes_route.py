@@ -199,10 +199,15 @@ def _skill_tokens(request: Request, skills: list[RoutedTool]) -> dict[str, int]:
 
 
 def install_routing(
-    app: FastAPI, pipeline: RoutePipeline, scope_resolver: ScopeResolver | None = None
+    app: FastAPI,
+    pipeline: RoutePipeline,
+    scope_resolver: ScopeResolver | None = None,
+    *,
+    prepare_schema: bool = True,
 ) -> None:
-    ensure_keyword_index(app.state.engine)  # keyword-leg GIN index (idempotent)
-    ensure_skill_keyword_index(app.state.engine)  # skills twin (idempotent)
+    if prepare_schema:  # introspection-only apps (create_app(prepare_schema=False))
+        ensure_keyword_index(app.state.engine)  # keyword-leg GIN index (idempotent)
+        ensure_skill_keyword_index(app.state.engine)  # skills twin (idempotent)
     app.state.route_pipeline = pipeline
     app.state.route_scope_resolver = scope_resolver
     if scope_resolver is None:

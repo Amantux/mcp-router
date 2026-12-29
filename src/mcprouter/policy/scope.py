@@ -95,12 +95,16 @@ class PolicyScope:
 
     def explain(self, candidate: ToolCandidate) -> str:
         """Curated policy reason for one candidate (admin simulation only)."""
-        return self._decide(candidate).reason
+        return self.decision(candidate).reason
 
     def permits(self, candidate: ToolCandidate) -> bool:
-        return self._decide(candidate).allow
+        return self.decision(candidate).allow
 
-    def _decide(self, candidate: ToolCandidate) -> Decision:
+    def decision(self, candidate: ToolCandidate) -> Decision:
+        """The engine's verdict for one candidate. Public because a policy
+        PREVIEW must decide candidates exactly as the live path does: preview
+        and routing both run `policy.engine.evaluate` here — no second matcher
+        exists to drift from the authorization core."""
         # Transient (never-added) records carrying exactly the fields evaluate reads.
         if candidate.kind == "skill":
             source = SkillSourceRecord(id=candidate.server_id, name=candidate.server_name)
@@ -119,6 +123,27 @@ class PolicyScope:
         return evaluate(self._principal, server, tool, self._rules)
 
 
+def resolve_principal(
+    session: Session, agent_id: str, security: SecurityConfig
+) -> AgentPrincipal | None:
+    """The principal for `agent_id`: its row, else the synthetic dev principal
+    while dev mode is active (no keys, no admin token, zero principals). None
+    means an unknown agent, which callers turn into a deny-all scope.
+
+    One resolver for the live path and for the admin preview, so both answer
+    "who is this agent" identically."""
+    principal = session.scalars(
+        select(AgentPrincipal).where(AgentPrincipal.agent_id == agent_id)
+    ).one_or_none()
+    if principal is not None:
+        return principal
+    if agent_id == DEV_AGENT_ID and dev_mode_active(session, security):
+        # The synthetic dev principal has no row (dev mode only); it is still
+        # subject to deny-by-default rules.
+        return dev_principal(security)
+    return None
+
+
 def policy_scope_resolver(
     session_factory: sessionmaker[Session], security: SecurityConfig
 ) -> ScopeResolver:
@@ -126,15 +151,9 @@ def policy_scope_resolver(
 
     def resolve(agent_id: str) -> ScopeFilter:
         with session_factory() as s:
-            principal = s.scalars(
-                select(AgentPrincipal).where(AgentPrincipal.agent_id == agent_id)
-            ).one_or_none()
+            principal = resolve_principal(s, agent_id, security)
             if principal is None:
-                if agent_id != DEV_AGENT_ID or not dev_mode_active(s, security):
-                    return DenyAllScope()
-                # The synthetic dev principal has no row (dev mode only); it is
-                # still subject to deny-by-default rules.
-                principal = dev_principal(security)
+                return DenyAllScope()
             rules = list(s.scalars(select(PolicyRule).where(PolicyRule.agent_id == agent_id)))
             s.expunge_all()
         return PolicyScope(principal, rules)
