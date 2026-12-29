@@ -30,13 +30,6 @@ class AuthenticationError(Exception):
 
 
 def hash_key(raw: str) -> str:
-    """SHA-256 hex — the ONE stored form of a credential (`AgentPrincipal.key_hash`).
-
-    Deliberately a plain hash, not a password KDF: keys are machine-generated
-    256-bit random tokens (never user-chosen), and every request looks its key
-    up by this value. The CodeQL rule below targets low-entropy passwords.
-    """
-    # codeql[py/weak-sensitive-data-hashing]
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
