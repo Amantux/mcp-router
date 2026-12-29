@@ -5,9 +5,11 @@ from __future__ import annotations
 import pytest
 
 from mcprouter.inference import serve
+from tests.conftest import requires_db
 from tests.support.edge_app import AUTH, PATH, edge_client
 
 
+@requires_db
 def test_huge_key_is_422_without_echo() -> None:
     key = "k" * 50_000
     body = {"state": "s", "questions": {key: {"type": "noul", "instructions": "x"}}}

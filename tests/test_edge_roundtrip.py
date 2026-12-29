@@ -12,8 +12,12 @@ import pytest
 
 from mcprouter.inference.deterministic import DeterministicDecisionModel
 from mcprouter.inference.remote_systemone import RemoteAuthError, RemoteSystemOneModel
+from tests.conftest import requires_db
 from tests.support.edge import KEY
 from tests.support.edge_app import PATH, served_edge
+
+# The module-scoped `edge` server is a real create_app(): it needs the database.
+pytestmark = requires_db
 
 STATE = "user wants to read a file from the repository and summarize it"
 OPTS = ["read_file", "send_email", "delete_repo"]
