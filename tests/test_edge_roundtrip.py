@@ -15,6 +15,8 @@ from mcprouter.inference.remote_systemone import RemoteAuthError, RemoteSystemOn
 from tests.support.edge import KEY
 from tests.support.edge_app import PATH, served_edge
 
+from .conftest import requires_db
+
 STATE = "user wants to read a file from the repository and summarize it"
 OPTS = ["read_file", "send_email", "delete_repo"]
 LEVELS = ["none", "low", "medium", "high"]
@@ -26,6 +28,7 @@ def edge() -> Iterator[str]:
         yield f"{base_url}{PATH}"
 
 
+@requires_db
 def test_remote_client_round_trips_deterministic_answers(edge: str) -> None:
     remote = RemoteSystemOneModel(endpoint=edge, api_key=KEY, timeout_s=10.0, max_retries=0)
     direct = DeterministicDecisionModel()
@@ -44,6 +47,7 @@ def test_remote_client_round_trips_deterministic_answers(edge: str) -> None:
     )
 
 
+@requires_db
 def test_unauthenticated_is_401(edge: str) -> None:
     body = {"state": "s", "questions": {"q0": {"type": "noul", "instructions": "x"}}}
     assert httpx.post(edge, json=body).status_code == 401
@@ -93,11 +97,13 @@ def test_unauthenticated_is_401(edge: str) -> None:
         ({"state": "s", "questions": {"q": {"type": "bogus", "instructions": "x"}}}, 422),
     ],
 )
+@requires_db
 def test_body_caps(edge: str, body: dict[str, object], code: int) -> None:
     r = httpx.post(edge, json=body, headers={"Authorization": f"Bearer {KEY}"}, timeout=10)
     assert r.status_code == code
 
 
+@requires_db
 def test_loop_guard_refuses_self_pointing_remote() -> None:
     remote = {"decision_backend": "remote", "decision_api_key": KEY}
     with served_edge(**remote, decision_endpoint="http://localhost:9/x") as (app, base_url):

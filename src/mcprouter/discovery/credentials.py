@@ -8,17 +8,29 @@ helpers. Values are credentials: never logged, never returned by the API
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+import mcprouter.logging as applog
 from mcprouter.models import ServerCredentialRecord
 
 __all__ = ["ServerCredentialRecord", "env_names", "get_env", "set_env"]
 
 
+def _register_values(env: Mapping[str, str]) -> None:
+    """Register plaintext credential values before they can reach a log/report."""
+    for value in env.values():
+        applog.secret_registry.register(value)
+
+
 def get_env(session: Session, server_id: str) -> dict[str, str]:
     rec = session.get(ServerCredentialRecord, server_id)
-    return dict(rec.env) if rec else {}
+    env = dict(rec.env) if rec else {}
+    # Re-register on read: a restarted process self-heals with no backfill job.
+    _register_values(env)
+    return env
 
 
 def env_names(session: Session, server_ids: list[str]) -> dict[str, list[str]]:
@@ -32,6 +44,7 @@ def env_names(session: Session, server_ids: list[str]) -> dict[str, list[str]]:
 
 
 def set_env(session: Session, server_id: str, env: dict[str, str]) -> None:
+    _register_values(env)
     rec = session.get(ServerCredentialRecord, server_id)
     if rec is None:
         session.add(ServerCredentialRecord(server_id=server_id, env=dict(env)))

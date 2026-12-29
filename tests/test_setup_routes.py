@@ -13,6 +13,8 @@ from mcprouter.api.app import create_app
 from mcprouter.api.routes_setup import SETUP_COMPLETED_KEY, AppSetting
 from tests.support.edge import KEY, _drop_principal, _settings
 
+from .conftest import requires_db
+
 ADMIN = "setup-admin-token-0123456789abcdef"
 S = _settings(decision_backend="deterministic", embedding_backend="hash")
 
@@ -40,6 +42,7 @@ def client() -> Iterator[TestClient]:
 A = {"Authorization": f"Bearer {ADMIN}"}
 
 
+@requires_db
 def test_status_shape(client: TestClient) -> None:
     r = client.get("/api/v1/setup/status", headers=A)
     assert r.status_code == 200
@@ -51,6 +54,7 @@ def test_status_shape(client: TestClient) -> None:
     assert set(body["counts"]) == {"principals", "servers", "tools", "skillSources"}
 
 
+@requires_db
 def test_complete_is_idempotent(client: TestClient) -> None:
     first = client.post("/api/v1/setup/complete", headers=A).json()
     second = client.post("/api/v1/setup/complete", headers=A).json()
@@ -63,6 +67,7 @@ def test_complete_is_idempotent(client: TestClient) -> None:
 @pytest.mark.parametrize(
     "method,path", [("get", "/api/v1/setup/status"), ("post", "/api/v1/setup/complete")]
 )
+@requires_db
 def test_admin_gate(client: TestClient, method: str, path: str) -> None:
     assert getattr(client, method)(path).status_code == 401
     agent = {"Authorization": f"Bearer {KEY}"}
@@ -117,6 +122,7 @@ def test_first_principal_with_admin_token_is_201_and_admin_still_works(db: objec
         _zero_principals()
 
 
+@requires_db
 def test_init_db_creates_app_settings_idempotently(monkeypatch: pytest.MonkeyPatch) -> None:
     """app_settings comes from the migrations (0001), not a per-boot create_all."""
     from mcprouter.db import init_db
@@ -134,6 +140,7 @@ def test_init_db_creates_app_settings_idempotently(monkeypatch: pytest.MonkeyPat
         eng.dispose()
 
 
+@requires_db
 def test_routes_do_not_create_tables_per_request(client: TestClient) -> None:
     def boom(*_a: object, **_kw: object) -> None:
         raise AssertionError("create_all called on the request path")
@@ -144,6 +151,7 @@ def test_routes_do_not_create_tables_per_request(client: TestClient) -> None:
         assert client.post("/api/v1/setup/complete", headers=A).status_code == 200
 
 
+@requires_db
 def test_complete_survives_a_concurrent_winner(client: TestClient) -> None:
     """A racing POST that read 'not completed' must not IntegrityError-500."""
     from sqlalchemy.orm import Session

@@ -22,6 +22,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+import mcprouter.logging as applog
 from mcprouter.api.deps import get_manager, session_factory
 from mcprouter.api.deps_auth import (
     DEV_AGENT_ID,
@@ -227,6 +228,17 @@ FIRST_PRINCIPAL_NEEDS_ADMIN_TOKEN = (
 )
 
 
+def _issue_agent_key() -> str:
+    """Generate an agent key and register its plaintext for log redaction.
+
+    Both issuance points (create + rotate) return this value exactly once;
+    registering here means no later log render can echo it.
+    """
+    key = generate_key()
+    applog.secret_registry.register(key)
+    return key
+
+
 @router.post(
     "/principals",
     status_code=201,
@@ -239,7 +251,7 @@ def create_principal(body: PrincipalIn, request: Request) -> PrincipalCreated:
     if config.admin_token_hash is None:
         # require_admin let us through without a token => dev mode is active.
         raise HTTPException(status_code=409, detail=FIRST_PRINCIPAL_NEEDS_ADMIN_TOKEN)
-    key = generate_key()
+    key = _issue_agent_key()
     with _session(request) as s:
         p = AgentPrincipal(
             agent_id=body.agent_id,
@@ -315,7 +327,7 @@ def patch_principal(principal_id: str, body: PrincipalPatch, request: Request) -
     "/principals/{principal_id}/rotate-key", response_model=KeyRotated, dependencies=[Admin]
 )
 def rotate_key(principal_id: str, request: Request) -> KeyRotated:
-    key = generate_key()
+    key = _issue_agent_key()
     with _session(request) as s:
         p = _get_principal_row(s, principal_id)
         p.key_hash = hash_key(key)
