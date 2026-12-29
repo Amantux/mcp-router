@@ -7,7 +7,11 @@ import pytest
 
 from mcprouter.api.routes_decision import parse_hop
 from mcprouter.inference.remote_systemone import DECISION_HOP, RemoteSystemOneModel
+from tests.conftest import requires_db
 from tests.support.edge_app import AUTH, PATH, edge_client, served_edge
+
+# Every test drives a served/TestClient edge app: principals live in Postgres.
+pytestmark = requires_db
 
 BODY = {"state": "s", "questions": {"q0": {"type": "noul", "instructions": "x"}}}
 

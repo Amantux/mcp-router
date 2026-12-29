@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from mcprouter.analytics import feedback as fb
 from mcprouter.limits import (
+    AUTH_FAIL_LIMIT_PER_MIN,
     FEEDBACK_LIMIT_PER_MIN,
     SURFACES,
     LimiterRegistry,
@@ -46,6 +47,7 @@ def test_budgets_come_from_settings_per_surface() -> None:
         "route": 3,
         "decision": 2,
         "feedback": FEEDBACK_LIMIT_PER_MIN,
+        "auth": AUTH_FAIL_LIMIT_PER_MIN,
     }
     with pytest.raises(KeyError, match="unknown rate-limit surface"):
         reg.surface("nope")
@@ -159,6 +161,7 @@ def test_app_wires_every_surface_to_its_registry(settings: Settings) -> None:
         "skills": app.state.skill_exposure._limiter,
         "route": gw._route_limiter,
         "feedback": gw._feedback_limiter,
+        "auth": gw._auth_fail_limiter,
     }
     for surface, lim in wired.items():
         assert isinstance(lim, SurfaceLimiter), surface

@@ -5,7 +5,11 @@ from __future__ import annotations
 import pytest
 
 from mcprouter.inference import serve
+from tests.conftest import requires_db
 from tests.support.edge_app import AUTH, PATH, edge_client
+
+# Both tests drive the shared edge app, whose principals live in Postgres.
+pytestmark = requires_db
 
 
 def test_huge_key_is_422_without_echo() -> None:

@@ -25,6 +25,7 @@ from mcprouter.api.deps_auth import (
     parse_agent_keys,
     require_admin,
 )
+from mcprouter.limits import make_limiters
 from mcprouter.models import AgentPrincipal
 from mcprouter.settings import Settings
 
@@ -44,6 +45,7 @@ def _app(
     app = FastAPI()
     app.state.settings = settings
     app.state.session_factory = factory
+    app.state.limiters = make_limiters(settings)
     app.state.security = SecurityConfig.build(settings, {"MCPR_ADMIN_TOKEN": admin_token or ""})
     with factory() as s:
         bootstrap_principals(s, settings, app.state.security)

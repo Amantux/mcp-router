@@ -1,10 +1,32 @@
 import { describe, expect, it, vi } from "vitest";
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { fmtTime } from "../components/common";
 import { mockFetch, renderWithProviders } from "../test/render";
 import { PolicyPage } from "./PolicyPage";
 
 const PRINCIPAL = { id: "p1", agent_id: "billing-bot", enabled: true, max_tools: 8, max_servers: null, max_skills: 3, created_at: "2026-10-01T00:00:00Z" };
+// An env-managed key rotated through the API: MCPR_AGENT_KEYS still names the retired key.
+const DRIFTED = {
+  ...PRINCIPAL,
+  last_used_at: "2026-10-05T09:12:00Z",
+  rotated_at: "2026-10-04T18:30:00Z",
+  managed_by: "env",
+  env_drift: true,
+};
+const API_MANAGED = {
+  id: "p2",
+  agent_id: "triage-bot",
+  enabled: true,
+  max_tools: 4,
+  max_servers: null,
+  max_skills: 0,
+  created_at: "2026-10-02T00:00:00Z",
+  last_used_at: null,
+  rotated_at: null,
+  managed_by: "api",
+  env_drift: false,
+};
 const TOOL_RULE = { id: "r1", agent_id: "billing-bot", resource_kind: "tool", server_id: "srv1", tool_name: "list_*", max_operation: "read", requires_approval: false, created_at: "2026-10-01T00:00:00Z" };
 const SKILL_RULE = { id: "r2", agent_id: "billing-bot", resource_kind: "skill", server_id: "src1", tool_name: null, max_operation: "read", requires_approval: true, created_at: "2026-10-01T00:00:00Z" };
 
@@ -105,6 +127,44 @@ describe("PolicyPage", () => {
     await user.click(within(reveal).getByRole("button", { name: "I've stored the key" }));
     await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
     expect(screen.queryByDisplayValue("key-once")).toBeNull();
+  });
+
+  it("shows each agent's key lifecycle and warns only while the env key is stale", async () => {
+    mockFetch({
+      "GET /api/v1/principals": () => ({ json: [DRIFTED, API_MANAGED] }),
+      "GET /api/v1/policy-rules": () => ({ json: [] }),
+      "GET /api/v1/servers": () => ({ json: [] }),
+      "GET /api/v1/skill-sources": () => ({ json: [] }),
+    });
+    renderWithProviders(<PolicyPage />, { route: "/policy" });
+    const agents = await screen.findByRole("table", { name: "Agents" });
+    await waitFor(() => expect(within(agents).getByText("managed by env")).toBeTruthy());
+    const [, drifted, apiManaged] = within(agents).getAllByRole("row");
+    expect(within(drifted).getByText(`last used ${fmtTime(DRIFTED.last_used_at)}`)).toBeTruthy();
+    expect(within(drifted).getByText(`rotated ${fmtTime(DRIFTED.rotated_at)}`)).toBeTruthy();
+    // The drift is spelled out in text, not by colour alone.
+    expect(within(drifted).getByText("env key stale")).toBeTruthy();
+    expect(within(drifted).getByText(/MCPR_AGENT_KEYS no longer matches this agent key/)).toBeTruthy();
+    // A key that was never used or rotated, minted through the API, gets no warning.
+    expect(within(apiManaged).getByText("last used never")).toBeTruthy();
+    expect(within(apiManaged).getByText("managed by api")).toBeTruthy();
+    expect(within(apiManaged).queryByText(/^rotated/)).toBeNull();
+    expect(within(apiManaged).queryByText("env key stale")).toBeNull();
+  });
+
+  it("rotates a drifted agent's key through the existing dialog", async () => {
+    const user = userEvent.setup();
+    mockFetch({
+      "GET /api/v1/principals": () => ({ json: [DRIFTED] }),
+      "GET /api/v1/policy-rules": () => ({ json: [] }),
+      "GET /api/v1/servers": () => ({ json: [] }),
+      "GET /api/v1/skill-sources": () => ({ json: [] }),
+    });
+    renderWithProviders(<PolicyPage />, { route: "/policy" });
+    await user.click(await screen.findByRole("button", { name: "Rotate key for billing-bot" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog.textContent).toContain("Rotate the key for “billing-bot”?");
+    expect(dialog.textContent).toContain("The current key stops working immediately.");
   });
 });
 

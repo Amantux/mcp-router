@@ -153,6 +153,15 @@ class AgentPrincipal(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     # Wave 4: cap on routed skills per request (skill bodies cost far more context than tool schemas).
     max_skills: Mapped[int] = mapped_column(Integer, default=3)
+    # Key lifecycle (migration 0003, all nullable: no backfill, no rewrite).
+    # `rotated_at` is the ONE authority marker: once a key was rotated through
+    # the API, MCPR_AGENT_KEYS never overwrites this row's key_hash again
+    # (auth.principals.bootstrap_principals). No default: creation is not
+    # rotation. `last_used_at` is best effort. `managed_by` records which
+    # writer last owned the key: 'env' | 'api'.
+    rotated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    managed_by: Mapped[str | None] = mapped_column(String(8), nullable=True)
 
 
 class PolicyRule(Base):

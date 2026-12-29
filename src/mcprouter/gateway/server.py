@@ -81,6 +81,7 @@ from mcprouter.auth import (
     parse_bearer,
     resolve_principal,
 )
+from mcprouter.auth.failed_auth import TOO_MANY_AUTH_FAILURES, note_failed_auth
 from mcprouter.execution.manager import ExecutionManager, ExecutionResult, stable_tool_id
 from mcprouter.execution.redaction import redact, scrub_log
 from mcprouter.execution.validation import ArgumentValidationError, validate_arguments
@@ -96,7 +97,12 @@ from mcprouter.gateway.skills import (
     resource_uri,
 )
 from mcprouter.interfaces import RouteFn, RouteRequest, RouteResult
-from mcprouter.limits import MAX_BODY_BYTES, LimiterRegistry, make_limiters
+from mcprouter.limits import (
+    AUTH_FAIL_RETRY_AFTER_S,
+    MAX_BODY_BYTES,
+    LimiterRegistry,
+    make_limiters,
+)
 from mcprouter.models import AgentPrincipal, MCPServerRecord, MCPToolRecord, PolicyRule
 from mcprouter.policy.engine import evaluate
 from mcprouter.routing.budgets import effective_budgets
@@ -365,6 +371,27 @@ class _AuthASGI:
         try:
             principal = await anyio.to_thread.run_sync(self._gw._authenticate, authorization)
         except AuthenticationError as exc:
+            client = scope.get("client")
+            if note_failed_auth(
+                self._gw._auth_fail_limiter,
+                client[0] if client else None,
+                authorization,
+                via="mcp",
+            ):
+                await _json_response(
+                    send,
+                    429,
+                    [(b"retry-after", str(AUTH_FAIL_RETRY_AFTER_S).encode())],
+                    {
+                        "jsonrpc": "2.0",
+                        "id": None,
+                        "error": {
+                            "code": types.INVALID_REQUEST,
+                            "message": TOO_MANY_AUTH_FAILURES,
+                        },
+                    },
+                )
+                return
             body = json.dumps({"error": "invalid_token", "error_description": exc.message}).encode()
             await send(
                 {
@@ -503,6 +530,7 @@ class GatewayServer:
         registry = limiters if limiters is not None else make_limiters(settings)
         self._route_limiter = registry.surface("route")
         self._feedback_limiter = registry.surface("feedback")
+        self._auth_fail_limiter = registry.surface("auth")
         # One subscription bus per (agent, credential subject): a modern-era
         # listen stream is bound to the key that opened it, like a session.
         self._buses: dict[tuple[str, str], tuple[InMemorySubscriptionBus, ListenHandler]] = {}

@@ -11,7 +11,12 @@ from sqlalchemy import create_engine, delete, inspect
 
 from mcprouter.api.app import create_app
 from mcprouter.api.routes_setup import SETUP_COMPLETED_KEY, AppSetting
+from tests.conftest import requires_db
 from tests.support.edge import KEY, _drop_principal, _settings
+
+# Every test here boots the app against Postgres (setup flag + principals), so
+# a missing database skips them instead of erroring (tests/conftest.py policy).
+pytestmark = requires_db
 
 ADMIN = "setup-admin-token-0123456789abcdef"
 S = _settings(decision_backend="deterministic", embedding_backend="hash")

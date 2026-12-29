@@ -12,6 +12,7 @@ Failures are aggregated per class so one run lists every offending row.
 
 from __future__ import annotations
 
+import itertools
 import re
 from collections.abc import Iterator
 from dataclasses import replace
@@ -45,6 +46,8 @@ ADMIN_TOKEN = "admin_" + "m" * 40
 AGENT_KEY = "agent-m-" + "w" * 32
 WRONG = "wrong-" + "v" * 34
 PLACEHOLDER = "00000000-0000-0000-0000-000000000000"
+#: Unique client IP per matrix call (see _call).
+_IPS = itertools.count(1)
 # Bodies that pass schema validation, for routes that authenticate INSIDE the
 # handler (body validation would otherwise answer 422 before auth runs).
 VALID_BODY: dict[tuple[str, str], object] = {
@@ -65,6 +68,11 @@ def _url(path: str) -> str:
 
 
 def _call(c: TestClient, r: RouteInfo, token: str | None) -> int:
+    # A fresh client IP per call: the per-IP failed-auth throttle (A4-006)
+    # answers 429 after AUTH_FAIL_LIMIT_PER_MIN failures, and this matrix
+    # deliberately sends many bad credentials to check every route's gate.
+    i = next(_IPS)
+    c = TestClient(c.app, client=(f"10.0.{i // 250}.{i % 250}", 1))
     headers = {"Authorization": f"Bearer {token}"} if token else {}
     body = VALID_BODY.get((r.method, r.path), {})
     kwargs: dict[str, Any] = {"json": body} if r.method in {"POST", "PUT", "PATCH"} else {}

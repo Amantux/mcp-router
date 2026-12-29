@@ -97,6 +97,10 @@ FIXED_PORT_ALLOWLIST: dict[tuple[str, str], str] = {
         "tests/test_host_guard.py",
         '"127.0.0.1:8400", "[::1]:9"',
     ): "Host header values, nothing binds",
+    (
+        "tests/test_failed_auth.py",
+        "127.0.0.1:8000",
+    ): "TestClient base_url: sets the Host header the gateway allowlist needs; nothing binds",
 }
 
 

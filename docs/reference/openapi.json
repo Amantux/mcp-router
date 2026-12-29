@@ -5334,6 +5334,49 @@
             ],
             "title": "Createdat"
           },
+          "lastUsedAt": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lastusedat"
+          },
+          "rotatedAt": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rotatedat"
+          },
+          "managedBy": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "env",
+                  "api"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Managedby"
+          },
+          "envDrift": {
+            "type": "boolean",
+            "title": "Envdrift"
+          },
           "apiKey": {
             "type": "string",
             "title": "Apikey"
@@ -5348,6 +5391,10 @@
           "maxServers",
           "maxSkills",
           "createdAt",
+          "lastUsedAt",
+          "rotatedAt",
+          "managedBy",
+          "envDrift",
           "apiKey"
         ],
         "title": "PrincipalCreated"
@@ -5442,6 +5489,49 @@
               }
             ],
             "title": "Createdat"
+          },
+          "lastUsedAt": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lastusedat"
+          },
+          "rotatedAt": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rotatedat"
+          },
+          "managedBy": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "env",
+                  "api"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Managedby"
+          },
+          "envDrift": {
+            "type": "boolean",
+            "title": "Envdrift"
           }
         },
         "type": "object",
@@ -5452,7 +5542,11 @@
           "maxTools",
           "maxServers",
           "maxSkills",
-          "createdAt"
+          "createdAt",
+          "lastUsedAt",
+          "rotatedAt",
+          "managedBy",
+          "envDrift"
         ],
         "title": "PrincipalOut"
       },

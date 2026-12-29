@@ -38,6 +38,7 @@ const useStyles = makeStyles({
   ruleForm: { display: "flex", flexWrap: "wrap", alignItems: "flex-end", gap: tokens.spacingHorizontalS, marginBottom: tokens.spacingVerticalS },
   form: { display: "flex", flexDirection: "column", gap: tokens.spacingVerticalM },
   keyRow: { display: "flex", gap: tokens.spacingHorizontalS },
+  keyState: { display: "flex", flexDirection: "column", gap: tokens.spacingVerticalXXS },
 });
 
 function CreatePrincipalDialog({ open, onClose, onCreated }: { open: boolean; onClose: () => void; onCreated: (p: CreatedPrincipal) => void }) {
@@ -542,6 +543,7 @@ export function PolicyPage() {
               <TableHeaderCell className={c.num}>Max skills</TableHeaderCell>
               <TableHeaderCell className={c.num}>Max servers</TableHeaderCell>
               <TableHeaderCell className={c.num}>Rules</TableHeaderCell>
+              <TableHeaderCell>Key</TableHeaderCell>
               <TableHeaderCell>Created</TableHeaderCell>
               <TableHeaderCell aria-label="Actions" />
             </TableRow>
@@ -564,6 +566,21 @@ export function PolicyPage() {
                 <TableCell className={c.num}>{p.maxSkills ?? "—"}</TableCell>
                 <TableCell className={c.num}>{p.maxServers ?? <span className={c.muted}>no limit</span>}</TableCell>
                 <TableCell className={c.num}>{rlist.filter((r) => r.agentId === p.agentId).length}</TableCell>
+                <TableCell>
+                  <span className={s.keyState}>
+                    <span>last used {fmtTime(p.lastUsedAt)}</span>
+                    {p.rotatedAt && <span>rotated {fmtTime(p.rotatedAt)}</span>}
+                    <span>managed by {p.managedBy ?? "unknown"}</span>
+                    {p.envDrift && (
+                      <>
+                        <Badge appearance="tint" color="warning">
+                          env key stale
+                        </Badge>
+                        <Caption1 className={c.muted}>MCPR_AGENT_KEYS no longer matches this agent key; update or remove it there.</Caption1>
+                      </>
+                    )}
+                  </span>
+                </TableCell>
                 <TableCell>{fmtTime(p.createdAt)}</TableCell>
                 <TableCell>
                   <span style={{ display: "flex", gap: 4 }}>
