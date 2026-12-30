@@ -35,9 +35,7 @@ def child_pythonpath() -> str:
     """
     entries = [str(REPO_ROOT)]
     entries += [
-        p
-        for p in os.environ.get("PYTHONPATH", "").split(os.pathsep)
-        if p and p not in entries
+        p for p in os.environ.get("PYTHONPATH", "").split(os.pathsep) if p and p not in entries
     ]
     return os.pathsep.join(entries)
 

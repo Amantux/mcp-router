@@ -39,7 +39,7 @@ dev = [
 # without it. CPU-only torch on this dev box; CUDA wheels on the target laptop.
 inference = [
   "torch>=2.4",
-  "transformers>=4.48",
+  "transformers>=5.25.0",
   "sentence-transformers>=3.3",
   "laya==0.4.0",
 ]
