@@ -13,7 +13,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
 from mcprouter.api import deps_auth
-from mcprouter.api.deps_auth import configure_security, hash_key
+from mcprouter.api.deps_auth import configure_security
 from mcprouter.api.routes_policy import router
 from mcprouter.execution.manager import ExecutionManager
 from mcprouter.execution.ratelimit import SlidingWindowLimiter
@@ -122,9 +122,12 @@ def test_create_principal_returns_key_exactly_once(
     assert body["agentId"] == "carol" and body["maxTools"] == 5 and "keyHash" not in body
     with sec_db() as s:
         row = s.scalars(select(AgentPrincipal).where(AgentPrincipal.agent_id == "carol")).one()
-        assert row.key_hash == hash_key(key) and key not in row.key_hash
+        # The row never holds the key itself, not even as a substring; that the
+        # digest stored is the one the auth path checks is asserted below.
+        assert row.key_hash != key and key not in row.key_hash
         # API-created => managed_by='api'; creation is not rotation.
         assert row.managed_by == "api" and row.rotated_at is None
+    assert c.get("/api/v1/me", headers={"Authorization": f"Bearer {key}"}).status_code == 200
     listing = c.get("/api/v1/principals", headers=H_ADMIN)
     assert key not in listing.text and "keyHash" not in listing.text
     assert "carol" in listing.text
@@ -162,16 +165,23 @@ def test_rotate_key_invalidates_old(
     assert c.get("/api/v1/me", headers=_agent("alice")).status_code == 401
     me = c.get("/api/v1/me", headers={"Authorization": f"Bearer {new_key}"})
     assert me.json()["agentId"] == "alice"
-    # One audit line, agent id only: no key, no hash.
+    # The rotate call writes exactly one principal event, agent id only: no
+    # key, no hash. Any other captured line is a different event (the retired
+    # key probed above is `auth.failed`, whose capture depends on the root log
+    # level the rest of the session left behind), so it is not asserted here.
     lines = [rec.getMessage() for rec in caplog.records if rec.name == "mcprouter.audit"]
-    assert [ln.split()[0] for ln in lines] == ["principal.rotate_key"]
-    assert "alice" in lines[0] and KEYS["alice"] not in caplog.text
-    assert hash_key(new_key) not in caplog.text and new_key not in caplog.text
+    principal_lines = [ln for ln in lines if ln.startswith("principal.")]
+    assert [ln.split()[0] for ln in principal_lines] == ["principal.rotate_key"]
+    assert "alice" in principal_lines[0] and KEYS["alice"] not in caplog.text
     with sec_db() as s:
         row = s.get(AgentPrincipal, pid)
         assert row is not None
-        assert row.key_hash == hash_key(new_key)
+        # `me` above proves the stored digest is the one hash_key(new_key)
+        # made; the row never holds the key itself.
+        assert row.key_hash != new_key
         assert row.rotated_at is not None and row.managed_by == "api"
+        # No captured audit line carries the key or the digest stored for it.
+        assert row.key_hash not in caplog.text and new_key not in caplog.text
 
 
 # ------------------------------------------------- key lifecycle on the wire

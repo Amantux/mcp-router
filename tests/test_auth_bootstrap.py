@@ -77,7 +77,12 @@ def test_rotated_key_survives_a_restart_with_a_stale_env(
     assert len(warnings) == 1  # exactly one per stale agent, per start
     line = warnings[0].getMessage()
     assert "agent=alice" in line
-    for secret in (OLD_KEY, new_key, hash_key(OLD_KEY), hash_key(new_key)):
+    # The row's stored digest is the one /me matched above, so asserting on it
+    # covers "neither the key nor the digest stored for it is logged" without
+    # the test hashing the returned key itself.
+    with _factory(second)() as s:
+        stored_hash = _principal(s).key_hash
+    for secret in (OLD_KEY, new_key, stored_hash, hash_key(OLD_KEY)):
         assert secret not in line
     assert OLD_KEY not in caplog.text and hash_key(OLD_KEY) not in caplog.text
 

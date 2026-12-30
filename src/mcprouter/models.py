@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import UTC, date, datetime
-from typing import Any
+from typing import Any, Literal
 
 from pgvector.sqlalchemy import Vector
 from sqlalchemy import (
@@ -38,6 +38,8 @@ EMBEDDING_DIM = 384
 # and dedup suggestions as "skill:<skill id>" (RoutingDecisionRecord.
 # selected_tool_ids and friends). The ONE spelling of that prefix.
 SKILL_ID_PREFIX = "skill:"
+#: Which writer last owned a principal's key (`AgentPrincipal.managed_by`).
+ManagedBy = Literal["env", "api"]
 
 
 def _uuid() -> str:
@@ -161,7 +163,7 @@ class AgentPrincipal(Base):
     # writer last owned the key: 'env' | 'api'.
     rotated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    managed_by: Mapped[str | None] = mapped_column(String(8), nullable=True)
+    managed_by: Mapped[ManagedBy | None] = mapped_column(String(8), nullable=True)
 
 
 class PolicyRule(Base):

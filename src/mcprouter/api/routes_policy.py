@@ -36,7 +36,14 @@ from mcprouter.auth import AGENT_ID_PATTERN, parse_agent_keys
 from mcprouter.execution.manager import ApprovalError, ApprovalView
 from mcprouter.execution.redaction import scrub_log
 from mcprouter.generation import bump_policy
-from mcprouter.models import AgentPrincipal, MCPServerRecord, PolicyRule, SkillSourceRecord, utcnow
+from mcprouter.models import (
+    AgentPrincipal,
+    ManagedBy,
+    MCPServerRecord,
+    PolicyRule,
+    SkillSourceRecord,
+    utcnow,
+)
 from mcprouter.registry.audit import audit
 
 log = logging.getLogger(__name__)
@@ -63,7 +70,7 @@ class PrincipalOut(_Wire):
     # Key lifecycle, computed per request (list route) or read from the row.
     last_used_at: datetime | None
     rotated_at: datetime | None
-    managed_by: Literal["env", "api"] | None
+    managed_by: ManagedBy | None
     # True when the env names this agent with a key that no longer matches the
     # stored hash (e.g. after an API rotation): MCPR_AGENT_KEYS is stale.
     env_drift: bool
