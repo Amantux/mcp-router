@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Iterator
 from typing import Any, cast
 
@@ -12,7 +13,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
 from mcprouter.api import deps_auth
-from mcprouter.api.deps_auth import configure_security, hash_key
+from mcprouter.api.deps_auth import configure_security
 from mcprouter.api.routes_policy import router
 from mcprouter.execution.manager import ExecutionManager
 from mcprouter.execution.ratelimit import SlidingWindowLimiter
@@ -51,8 +52,41 @@ def env(sec_db: sessionmaker[Session]) -> Iterator[tuple[TestClient, FakeInvoker
     yield TestClient(app), inv, cat
 
 
+@pytest.fixture()
+def env_managed(sec_db: sessionmaker[Session]) -> Iterator[tuple[TestClient, Catalog]]:
+    """App whose MCPR_AGENT_KEYS names alice with the key seed() stored, so the
+    list route can report env ownership and drift for a real env principal."""
+    deps_auth._reset_dev_warning_for_tests()
+    cat = seed(sec_db, [])
+    app = FastAPI()
+    app.state.settings = Settings(database_url=TEST_DB_URL, agent_keys=f"alice:{KEYS['alice']}")
+    app.state.engine = sec_db.kw["bind"]
+    app.state.session_factory = sec_db
+    configure_security(app, {"MCPR_ADMIN_TOKEN": ADMIN})
+    app.state.execution_manager = ExecutionManager(
+        sec_db, FakeInvoker(), timeout_s=2.0, limiter=SlidingWindowLimiter(100)
+    )
+    app.include_router(router)
+    yield TestClient(app), cat
+
+
 def _agent(name: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {KEYS[name]}"}
+
+
+_PRINCIPAL_KEYS = {
+    "id",
+    "agentId",
+    "enabled",
+    "maxTools",
+    "maxServers",
+    "maxSkills",
+    "createdAt",
+    "lastUsedAt",
+    "rotatedAt",
+    "managedBy",
+    "envDrift",
+}
 
 
 # ---------------------------------------------------------------- authz
@@ -88,7 +122,12 @@ def test_create_principal_returns_key_exactly_once(
     assert body["agentId"] == "carol" and body["maxTools"] == 5 and "keyHash" not in body
     with sec_db() as s:
         row = s.scalars(select(AgentPrincipal).where(AgentPrincipal.agent_id == "carol")).one()
-        assert row.key_hash == hash_key(key) and key not in row.key_hash
+        # The row never holds the key itself, not even as a substring; that the
+        # digest stored is the one the auth path checks is asserted below.
+        assert row.key_hash != key and key not in row.key_hash
+        # API-created => managed_by='api'; creation is not rotation.
+        assert row.managed_by == "api" and row.rotated_at is None
+    assert c.get("/api/v1/me", headers={"Authorization": f"Bearer {key}"}).status_code == 200
     listing = c.get("/api/v1/principals", headers=H_ADMIN)
     assert key not in listing.text and "keyHash" not in listing.text
     assert "carol" in listing.text
@@ -112,15 +151,115 @@ def test_principal_agent_id_validated(
     assert r.status_code == 422
 
 
-def test_rotate_key_invalidates_old(env: tuple[TestClient, FakeInvoker, Catalog]) -> None:
+def test_rotate_key_invalidates_old(
+    env: tuple[TestClient, FakeInvoker, Catalog],
+    sec_db: sessionmaker[Session],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     c, _, cat = env
     pid = cat.principals["alice"].id
-    r = c.post(f"/api/v1/principals/{pid}/rotate-key", headers=H_ADMIN)
+    with caplog.at_level(logging.INFO, logger="mcprouter.audit"):
+        r = c.post(f"/api/v1/principals/{pid}/rotate-key", headers=H_ADMIN)
     assert r.status_code == 200
     new_key = r.json()["apiKey"]
     assert c.get("/api/v1/me", headers=_agent("alice")).status_code == 401
     me = c.get("/api/v1/me", headers={"Authorization": f"Bearer {new_key}"})
     assert me.json()["agentId"] == "alice"
+    # The rotate call writes exactly one principal event, agent id only: no
+    # key, no hash. Any other captured line is a different event (the retired
+    # key probed above is `auth.failed`, whose capture depends on the root log
+    # level the rest of the session left behind), so it is not asserted here.
+    lines = [rec.getMessage() for rec in caplog.records if rec.name == "mcprouter.audit"]
+    principal_lines = [ln for ln in lines if ln.startswith("principal.")]
+    assert [ln.split()[0] for ln in principal_lines] == ["principal.rotate_key"]
+    assert "alice" in principal_lines[0] and KEYS["alice"] not in caplog.text
+    with sec_db() as s:
+        row = s.get(AgentPrincipal, pid)
+        assert row is not None
+        # `me` above proves the stored digest is the one hash_key(new_key)
+        # made; the row never holds the key itself.
+        assert row.key_hash != new_key
+        assert row.rotated_at is not None and row.managed_by == "api"
+        # No captured audit line carries the key or the digest stored for it.
+        assert row.key_hash not in caplog.text and new_key not in caplog.text
+
+
+# ------------------------------------------------- key lifecycle on the wire
+def test_list_principals_reports_env_drift_after_api_rotation(
+    env_managed: tuple[TestClient, Catalog],
+) -> None:
+    c, cat = env_managed
+    listing = c.get("/api/v1/principals", headers=H_ADMIN)
+    assert listing.status_code == 200
+    rows = {p["agentId"]: p for p in listing.json()}
+    # Wire contract: exactly the camelCase lifecycle fields, no snake_case.
+    assert set(rows["alice"]) == _PRINCIPAL_KEYS
+    alice = rows["alice"]
+    assert alice["envDrift"] is False  # env hash still matches the stored one
+    assert alice["managedBy"] == "env"
+    assert alice["rotatedAt"] is None and alice["lastUsedAt"] is None
+    assert rows["bob"]["envDrift"] is False  # no env entry at all
+
+    pid = cat.principals["alice"].id
+    assert c.post(f"/api/v1/principals/{pid}/rotate-key", headers=H_ADMIN).status_code == 200
+    alice = next(
+        p for p in c.get("/api/v1/principals", headers=H_ADMIN).json() if p["agentId"] == "alice"
+    )
+    assert alice["envDrift"] is True  # MCPR_AGENT_KEYS still holds the retired key
+    assert alice["rotatedAt"] is not None and alice["managedBy"] == "api"
+
+
+def test_api_principal_has_no_drift_and_last_used_is_stamped(
+    env: tuple[TestClient, FakeInvoker, Catalog],
+) -> None:
+    c, _, _ = env
+    created = c.post("/api/v1/principals", json={"agentId": "carol"}, headers=H_ADMIN)
+    assert created.status_code == 201
+    key = created.json()["apiKey"]
+
+    def carol() -> dict[str, Any]:
+        return next(
+            p
+            for p in c.get("/api/v1/principals", headers=H_ADMIN).json()
+            if p["agentId"] == "carol"
+        )
+
+    before = carol()
+    assert before["envDrift"] is False and before["managedBy"] == "api"
+    assert before["lastUsedAt"] is None and before["rotatedAt"] is None
+
+    assert c.get("/api/v1/me", headers={"Authorization": f"Bearer {key}"}).status_code == 200
+    assert carol()["lastUsedAt"] is not None
+
+
+def test_me_exposes_lifecycle_fields(env: tuple[TestClient, FakeInvoker, Catalog]) -> None:
+    c, _, _ = env
+    r = c.get("/api/v1/me", headers=_agent("alice"))
+    assert r.status_code == 200
+    body = r.json()
+    assert set(body) == _PRINCIPAL_KEYS
+    assert body["envDrift"] is False
+    assert body["rotatedAt"] is None
+    assert body["managedBy"] is None  # seeded row, never env-bootstrapped here
+
+
+def test_dev_principal_exposes_lifecycle_defaults(sec_db: sessionmaker[Session]) -> None:
+    """The synthetic dev principal is not a row: the new fields stay null/false."""
+    deps_auth._reset_dev_warning_for_tests()
+    app = FastAPI()
+    app.state.settings = Settings(database_url=TEST_DB_URL)
+    app.state.engine = sec_db.kw["bind"]
+    app.state.session_factory = sec_db
+    configure_security(app, {})
+    app.include_router(router)
+    r = TestClient(app).get("/api/v1/me")
+    assert r.status_code == 200
+    body = r.json()
+    assert set(body) == _PRINCIPAL_KEYS
+    assert body["agentId"] == "dev" and body["createdAt"] is None
+    assert body["envDrift"] is False
+    assert body["lastUsedAt"] is None and body["rotatedAt"] is None
+    assert body["managedBy"] is None
 
 
 def test_disable_principal(env: tuple[TestClient, FakeInvoker, Catalog]) -> None:

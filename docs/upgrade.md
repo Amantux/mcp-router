@@ -72,12 +72,32 @@ From 0.6.0 the schema is versioned with Alembic.
 - **From 0.5.x or older.** The first 0.6 start recognises the pre-Alembic
   schema, applies the old additive column fixes once, and stamps the database
   at revision `0001`. Later revisions then apply normally. No manual step.
+- **Revision `0003` (agent key lifecycle).** Three NULLABLE columns on
+  `agent_principals` — `rotated_at`, `last_used_at`, `managed_by`. Metadata-only
+  on Postgres: no server default, no backfill, no row rewrite, so the step is
+  instant even on a large table. Existing rows stay NULL, which is exactly the
+  old behaviour (the environment owns the key, nothing was ever rotated or
+  used). No column has to be read, so an older build ignores them — but an
+  older build still refuses a database at a revision it does not know, so roll
+  the schema back before you deploy the previous image (section 4).
+  `tests/test_migrations.py::test_rotation_state_columns_do_not_block_a_rollback`
+  pins both directions: a row written under `0003` keeps its key through a
+  downgrade to `0002`, and the upgrade back leaves the new columns NULL.
 
 ## 4. Downgrade
 
 - **One step back is supported from revision `0002` on**: run
   `python -m mcprouter.migrate downgrade -1` with the *newer* image, then
   deploy the older image.
+- **Downgrading past `0003` drops the key-lifecycle columns**, and with them the
+  rotation and last-use state of every principal, because the columns come back
+  NULL on a later re-upgrade and the migration never backfills. The rows
+  themselves are unaffected; what changes is key *ownership*. After a downgrade
+  to `0002` a stale `MCPR_AGENT_KEYS` entry wins again on the next start (that
+  was the pre-`0003` rule), so a key you rotated away becomes valid again if
+  the environment still lists it. If you downgrade and later re-upgrade, either
+  rotate the affected keys again or remove their stale `MCPR_AGENT_KEYS`
+  entries.
 - **An older image refuses a newer database.** If the database is at a
   revision the image does not know, startup fails with
   `database schema is newer than this build`. This is deliberate: an old build

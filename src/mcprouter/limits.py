@@ -11,7 +11,13 @@ skills      SkillExposure (activate / bundle)         rate_limit_per_agent_per_m
 route       MCP find_tools                            rate_limit_per_agent_per_min
 decision    System One decision edge                  decision_rate_limit_per_min
 feedback    route feedback (REST + MCP)               30 (FEEDBACK_LIMIT_PER_MIN)
+auth        failed auth per client IP (REST + MCP)  10 (AUTH_FAIL_LIMIT_PER_MIN)
+            never a valid credential
 =========== ========================================= =====================
+
+The ``auth`` surface is keyed by CLIENT IP instead of agent id: the failure
+happens before any identity is known, and a guessing storm must not be able
+to spend another agent's budget.
 
 Shared-budget semantics (documented on purpose): budgets are PER SURFACE,
 not pooled. An agent may spend its full `execute` budget and its full
@@ -34,8 +40,13 @@ from mcprouter.settings import Settings
 
 WINDOW_S = 60.0
 FEEDBACK_LIMIT_PER_MIN = 30
+#: Failed authentications tolerated per client IP per window before 429. A
+#: broken agent retrying every 30 s stays under; a guessing storm trips at once.
+AUTH_FAIL_LIMIT_PER_MIN = 10
+#: What the 429 tells the client to wait: the limiter's own window.
+AUTH_FAIL_RETRY_AFTER_S = 60
 PRUNE_EVERY = 1024
-SURFACES = ("execute", "skills", "route", "decision", "feedback")
+SURFACES = ("execute", "skills", "route", "decision", "feedback", "auth")
 
 MIB = 1024 * 1024
 #: The one request-body cap: the app-wide middleware (api.body_limit) and the
@@ -135,6 +146,7 @@ def make_limiters(
             "route": per_agent,
             "decision": settings.decision_rate_limit_per_min,
             "feedback": FEEDBACK_LIMIT_PER_MIN,
+            "auth": AUTH_FAIL_LIMIT_PER_MIN,
         },
         clock=clock,
     )

@@ -271,6 +271,14 @@ export interface Principal {
   /** Routed-skill exposure cap (separate from maxTools). */
   maxSkills?: number;
   createdAt: string;
+  /** Last authenticated request with this key; null/absent = never used. */
+  lastUsedAt?: string | null;
+  /** When the key was last rotated; null/absent = never rotated. */
+  rotatedAt?: string | null;
+  /** Where the current key came from: the env spec or the admin API; null = a row predating both. */
+  managedBy?: "env" | "api" | null;
+  /** True when MCPR_AGENT_KEYS still names this agent with a key that no longer matches. */
+  envDrift?: boolean;
 }
 
 export interface CreatePrincipalRequest {

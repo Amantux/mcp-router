@@ -110,6 +110,11 @@ def test_pending_allowlist_has_no_stale_entries() -> None:
 
 
 AUTH_MAY_IMPORT = {"mcprouter.auth", "mcprouter.models", "mcprouter.settings"}
+# Leaves with no mcprouter imports: the structural limiter interface
+# (execution.ratelimit) and the shared audit channel (registry.audit) that the
+# failed-auth hook needs. Anything that imports execution/policy/gateway STATE
+# would still cycle.
+AUTH_MAY_IMPORT |= {"mcprouter.execution.ratelimit", "mcprouter.registry.audit"}
 
 
 def test_auth_core_imports_only_models_and_settings() -> None:
@@ -160,7 +165,10 @@ def test_deps_auth_facade_keeps_every_name() -> None:
     current = {n for n in vars(facade) if not n.startswith("__")} | {"_dev_warned"}
     # Same member count as before the move: one helper alias (_config) stands in
     # for _dev_warned, which is now served live by the module __getattr__.
-    assert len(current - {"_config"}) == len(FACADE_NAMES)
+    # `_charge_failed_auth` is a post-move private helper (A4-006), not part of
+    # the old façade surface.
+    post_move = {"_config", "_charge_failed_auth"}
+    assert len(current - post_move) == len(FACADE_NAMES)
 
 
 def test_dev_warning_flag_is_live_through_the_facade() -> None:

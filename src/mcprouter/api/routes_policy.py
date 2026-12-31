@@ -11,6 +11,7 @@ Nothing else ever returns a key or its hash.
 
 from __future__ import annotations
 
+import hmac
 import logging
 from datetime import datetime
 from typing import Annotated, Any, Literal
@@ -31,11 +32,19 @@ from mcprouter.api.deps_auth import (
     require_admin,
     security_of,
 )
-from mcprouter.auth import AGENT_ID_PATTERN
+from mcprouter.auth import AGENT_ID_PATTERN, parse_agent_keys
 from mcprouter.execution.manager import ApprovalError, ApprovalView
 from mcprouter.execution.redaction import scrub_log
 from mcprouter.generation import bump_policy
-from mcprouter.models import AgentPrincipal, MCPServerRecord, PolicyRule, SkillSourceRecord
+from mcprouter.models import (
+    AgentPrincipal,
+    ManagedBy,
+    MCPServerRecord,
+    PolicyRule,
+    SkillSourceRecord,
+    utcnow,
+)
+from mcprouter.registry.audit import audit
 
 log = logging.getLogger(__name__)
 
@@ -58,6 +67,13 @@ class PrincipalOut(_Wire):
     max_servers: int | None  # distinct-server exposure cap; None = unlimited
     max_skills: int  # Wave 4: routed-skill exposure cap (separate from maxTools)
     created_at: datetime | None  # None only for the synthetic dev principal
+    # Key lifecycle, computed per request (list route) or read from the row.
+    last_used_at: datetime | None
+    rotated_at: datetime | None
+    managed_by: ManagedBy | None
+    # True when the env names this agent with a key that no longer matches the
+    # stored hash (e.g. after an API rotation): MCPR_AGENT_KEYS is stale.
+    env_drift: bool
 
 
 class PrincipalCreated(PrincipalOut):
@@ -145,7 +161,7 @@ def _session(request: Request) -> Session:
 _manager = get_manager  # P-206: one spelling, in api/deps.py
 
 
-def _p_out(p: AgentPrincipal) -> PrincipalOut:
+def _p_out(p: AgentPrincipal, env_drift: bool = False) -> PrincipalOut:
     return PrincipalOut(
         id=p.id,
         agent_id=p.agent_id,
@@ -155,6 +171,10 @@ def _p_out(p: AgentPrincipal) -> PrincipalOut:
         # Synthetic dev principal is transient: fall back to the column default.
         max_skills=p.max_skills if p.max_skills is not None else _DEFAULT_MAX_SKILLS,
         created_at=p.created_at,
+        last_used_at=p.last_used_at,
+        rotated_at=p.rotated_at,
+        managed_by=p.managed_by,
+        env_drift=env_drift,
     )
 
 
@@ -214,9 +234,25 @@ Admin = Depends(require_admin)
 
 @router.get("/principals", response_model=list[PrincipalOut], dependencies=[Admin])
 def list_principals(request: Request) -> list[PrincipalOut]:
+    # Env drift is computed per request, never stored: the env spec is the
+    # process's configuration, not row state. configure_security already
+    # validated the format at startup, so a malformed entry cannot reach here.
+    env_hashes = {
+        agent_id: hash_key(key)
+        for agent_id, key in parse_agent_keys(request.app.state.settings.agent_keys)
+    }
     with _session(request) as s:
         rows = s.scalars(select(AgentPrincipal).order_by(AgentPrincipal.agent_id)).all()
-        return [_p_out(p) for p in rows]
+        return [
+            _p_out(
+                p,
+                env_drift=(
+                    p.agent_id in env_hashes
+                    and not hmac.compare_digest(env_hashes[p.agent_id], p.key_hash)
+                ),
+            )
+            for p in rows
+        ]
 
 
 # D11 (A1-008): in dev mode the admin API is open only while zero principals
@@ -248,6 +284,7 @@ def create_principal(body: PrincipalIn, request: Request) -> PrincipalCreated:
             max_tools=body.max_tools,
             max_servers=body.max_servers,
             max_skills=body.max_skills,
+            managed_by="api",
         )
         s.add(p)
         try:
@@ -319,8 +356,13 @@ def rotate_key(principal_id: str, request: Request) -> KeyRotated:
     with _session(request) as s:
         p = _get_principal_row(s, principal_id)
         p.key_hash = hash_key(key)
+        # A rotation outlives this process: bootstrap_principals must never
+        # restore a stale MCPR_AGENT_KEYS entry over it (idea 341).
+        p.rotated_at = utcnow()
+        p.managed_by = "api"
         s.commit()
         out = KeyRotated(id=p.id, agent_id=p.agent_id, api_key=key)
+    audit("principal.rotate_key", agent_id=out.agent_id)  # never the key or hash
     _end_stale_streams(request, out.agent_id)
     return out
 

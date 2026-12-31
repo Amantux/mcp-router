@@ -2,7 +2,8 @@
 
 * `keys`       — key format, hashing, MCPR_AGENT_KEYS parsing, Bearer parsing;
 * `config`     — SecurityConfig, dev-mode detection + its one-time warning;
-* `principals` — env bootstrap, credential -> principal, admin check.
+* `principals` — env bootstrap, credential -> principal, admin check;
+* `failed_auth` — the shared REST/MCP hook: one audit line + per-IP throttle.
 
 `mcprouter.api.deps_auth` keeps only the FastAPI dependencies and re-exports
 every name it used to define (a façade), so old imports keep resolving.

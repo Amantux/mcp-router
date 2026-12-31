@@ -13,20 +13,77 @@ in the gateway workstream's report, and the tests are named after the rules.
 | Admin | `Authorization: Bearer <MCPR_ADMIN_TOKEN>` | `api/deps_auth.check_admin` |
 
 - Keys are stored only as `sha256` hex (`AgentPrincipal.key_hash`). The
-  presented key is hashed and compared against **every** principal with
-  `hmac.compare_digest` and no early exit. **Exactly one** match is required.
-  A key shared by two principals names no one.
-- A credential that is presented but invalid is **always 401**. It is never
-  silently downgraded to dev mode or to another identity.
+  presented key is hashed and looked up with **one indexed query** on
+  `key_hash`; each candidate row (at most two are loaded) is confirmed with
+  `hmac.compare_digest`. **Exactly one** match is required, so a key shared by
+  two principals names no one. The lookup key is itself a hash of the secret,
+  so index timing reveals nothing usable about any stored key.
+- A credential that is presented but invalid is **always rejected** with 401
+  (`WWW-Authenticate: Bearer`). It is never silently downgraded to dev mode or
+  to another identity. It is, however, audited and throttled per client IP:
+  - The `auth` surface of the app's single limiter registry is keyed by the
+    socket peer IP, not by identity, because the failure happens before any
+    identity is known. The first `AUTH_FAIL_LIMIT_PER_MIN` (10) failures in the
+    window answer 401; from the next one on, both REST and `/mcp` answer
+    **429** with `Retry-After: AUTH_FAIL_RETRY_AFTER_S` (60). The admin-token
+    surface (`check_admin`) spends the same budget, so aiming a guess at admin
+    routes buys no second one. A valid credential never reaches the throttle,
+    so a spent budget never locks out a good key. Dev mode has no credential to
+    reject, so it is never throttled. An unset admin token outside dev mode is
+    **403**: config state, not a failed authentication, and not audited as one.
+    Pinned by `tests/test_failed_auth.py::test_the_nth_failure_is_401_and_the_next_is_429`,
+    `test_rest_storm_is_audited_then_throttled`,
+    `test_gateway_storm_is_audited_then_throttled`,
+    `test_wrong_admin_token_counts_toward_the_budget`,
+    `test_a_valid_key_is_never_throttled_or_audited`,
+    `test_gateway_valid_key_is_not_throttled_after_a_storm`,
+    `test_unconfigured_admin_403_is_not_a_failed_auth` and
+    `test_dev_mode_never_audits_or_throttles`.
+  - Every failure — including the throttled ones — writes exactly one
+    `auth.failed` audit line: the socket peer IP (never a forwarding header),
+    the transport (`rest` or `mcp`), and the first 12 hex characters of the
+    `sha256` of the presented credential, or `-` when no readable Bearer was
+    presented. The line never carries the credential and never says whether a
+    principal or key exists: the 12-hex prefix identifies a guessing pattern
+    and is not usable as a credential, because what is stored and compared is
+    the full sha256. Neither the configured key nor any presented credential
+    appears in a log line or a response body, which
+    `test_rest_storm_is_audited_then_throttled`,
+    `test_gateway_storm_is_audited_then_throttled` and
+    `test_a_valid_key_is_never_throttled_or_audited` assert directly; the
+    no-readable-Bearer case is
+    `test_a_failure_without_a_readable_token_has_no_fingerprint`.
+- A successful authentication best-effort stamps `AgentPrincipal.last_used_at`,
+  at most once per principal per `LAST_USED_STAMP_S` (60 s), with one
+  conditional `UPDATE … WHERE id = ? AND (last_used_at IS NULL OR last_used_at
+  < now - 60 s)`: primary-key targeted, so concurrent requests race to a single
+  row write and the rest are no-ops. The stamp is best effort — a failure is
+  logged (`auth.last_used_stamp_failed`, agent id only) and never fails
+  authentication. The synthetic dev-mode principal is never persisted, so it is
+  never stamped. Pinned by
+  `tests/test_query_counts.py::test_last_used_at_is_stamped_at_most_once_per_minute`
+  and `test_agent_auth_is_one_indexed_select_plus_a_conditional_stamp`.
 - Only the `Authorization` header is read. `X-Agent-Id`, `X-Forwarded-User`
   and similar headers are ignored. Request bodies never carry identity: an
   `agent_id` in a body (for example spec §9 `/route`) must be ignored in
   favour of the authenticated principal.
-- Principals come from `MCPR_AGENT_KEYS` (bootstrapped at startup, hash only;
-  the environment wins on rotation) or from the admin API. The API returns the
-  raw key exactly once, at creation or rotation. Bootstrap fails loudly in
-  three cases: malformed entries, one key reused for several agents, or an
-  agent key equal to the admin token. The error message never contains a key.
+- Principals come from `MCPR_AGENT_KEYS` (bootstrapped at startup, hash only)
+  or from the admin API. The API returns the raw key exactly once, at creation
+  or rotation.
+  - **Rotation authority.** The environment seeds a principal and owns its key
+    only until that agent's key is rotated through
+    `POST /api/v1/principals/{id}/rotate-key`, which sets `rotated_at`. From
+    then on the database hash is authoritative: a restart never restores the
+    retired key from a stale `MCPR_AGENT_KEYS` entry. A stale entry for a
+    rotated agent logs exactly one `auth.bootstrap.stale_env` warning naming
+    the agent — never the key or its hash — and startup continues. A principal
+    the API never rotated keeps the previous behaviour: changing
+    `MCPR_AGENT_KEYS` and restarting is still a supported rotation. Pinned by
+    `tests/test_auth_bootstrap.py::test_rotated_key_survives_a_restart_with_a_stale_env`
+    and `test_a_never_rotated_env_row_is_still_overwritten_on_restart`.
+  - Bootstrap fails loudly in three cases: malformed entries, one key reused
+    for several agents, or an agent key equal to the admin token. The error
+    message never contains a key.
 - An agent key is never an admin credential. If `MCPR_ADMIN_TOKEN` is unset
   outside dev mode, admin endpoints answer **403** (fail closed).
 

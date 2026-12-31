@@ -8,7 +8,11 @@ import pytest
 from starlette.types import Message, Receive, Scope, Send
 
 from mcprouter.api import routes_decision
+from tests.conftest import requires_db
 from tests.support.edge_app import PATH, edge_client
+
+# Every test drives the shared edge app, whose principals live in Postgres.
+pytestmark = requires_db
 
 MIB = 1024 * 1024
 

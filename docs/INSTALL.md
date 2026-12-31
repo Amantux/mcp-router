@@ -69,7 +69,9 @@ Give each client its own principal. Routing, caps, policy and analytics are
 all tracked per agent.
 
 **Option A, at startup:** set `MCPR_AGENT_KEYS="<agentId>:<key>[,<agentId>:<key>...]"`.
-The router stores only the key hash. The env value wins on rotation.
+The router stores only the key hash. The env value wins until that agent's key
+is rotated through the API; after a rotation the stored hash is authoritative
+and a stale env entry is reported (the agent's id, never the key) and ignored.
 
 **Option B, admin API:** the raw key is returned **once**, so save it.
 

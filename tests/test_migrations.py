@@ -109,6 +109,9 @@ def _build_legacy(eng: Engine) -> None:
             "ALTER TABLE execution_records DROP COLUMN initiated_by",
             "ALTER TABLE execution_records DROP COLUMN route_request_id",
             "ALTER TABLE agent_principals DROP COLUMN max_skills",
+            "ALTER TABLE agent_principals DROP COLUMN rotated_at",
+            "ALTER TABLE agent_principals DROP COLUMN last_used_at",
+            "ALTER TABLE agent_principals DROP COLUMN managed_by",
             "ALTER TABLE policy_rules DROP COLUMN resource_kind",
             "ALTER TABLE duplicate_suggestions ALTER COLUMN tool_a_id TYPE VARCHAR(36)",
             "DROP TABLE route_feedback",
@@ -128,11 +131,31 @@ def _build_legacy(eng: Engine) -> None:
         )
 
 
+def _columns(eng: Engine, table: str) -> dict[str, str]:
+    """column name -> is_nullable ('YES'/'NO') for one table."""
+    with eng.connect() as c:
+        rows = c.execute(
+            text(
+                "SELECT column_name, is_nullable FROM information_schema.columns"
+                " WHERE table_name = :t"
+            ),
+            {"t": table},
+        ).all()
+    return {str(name): str(nullable) for name, nullable in rows}
+
+
 def test_fresh_upgrade_head_matches_metadata(scratch: Engine) -> None:
     init_db(scratch)
-    assert _revision(scratch) == migrate.head_revision() == "0002"
+    assert _revision(scratch) == migrate.head_revision() == "0003"
     assert _diff(scratch) == []
     assert migrate.MIGRATION_ONLY_INDEXES <= _valid_indexes(scratch)
+    # 0003: additive, nullable, no server default (no rewrite, no backfill).
+    cols = _columns(scratch, "agent_principals")
+    assert {name: cols[name] for name in ("rotated_at", "last_used_at", "managed_by")} == {
+        "rotated_at": "YES",
+        "last_used_at": "YES",
+        "managed_by": "YES",
+    }
 
 
 def test_legacy_database_is_bridged_stamped_and_equal(scratch: Engine) -> None:
@@ -140,12 +163,16 @@ def test_legacy_database_is_bridged_stamped_and_equal(scratch: Engine) -> None:
     with scratch.connect() as c:
         assert migrate.schema_state(c) == "legacy"
     init_db(scratch)
-    assert _revision(scratch) == "0002"
+    assert _revision(scratch) == "0003"
     assert _diff(scratch) == []
     assert migrate.MIGRATION_ONLY_INDEXES <= _valid_indexes(scratch)
     with scratch.connect() as c:
         assert c.execute(text("SELECT max_skills FROM agent_principals")).scalar() == 3
         assert c.execute(text("SELECT resource_kind FROM policy_rules")).scalar() == "tool"
+        # A pre-0003 row is NOT a rotation: unknown owner, never rotated.
+        assert c.execute(
+            text("SELECT rotated_at IS NULL AND managed_by IS NULL FROM agent_principals")
+        ).scalar()
 
 
 def _statements_during(fn: object, needle: str) -> list[str]:
@@ -215,7 +242,7 @@ def test_concurrent_init_db_both_succeed(scratch_url: str) -> None:
         t.join(timeout=120)
     try:
         assert errors == []
-        assert _revision(engines[0]) == "0002"
+        assert _revision(engines[0]) == "0003"
         assert _diff(engines[0]) == []
     finally:
         for e in engines:
@@ -251,34 +278,65 @@ def test_unknown_revision_is_a_curated_fatal(
 
 
 def test_downgrade_one_step_and_back(scratch: Engine) -> None:
+    """0003 -> 0002 (column drop) -> 0001 (0002's downgrade), then forward."""
     init_db(scratch)
     hnsw = {"ix_mcp_tools_embedding_hnsw", "ix_skills_embedding_hnsw"}
     assert hnsw <= _valid_indexes(scratch)
-    assert migrate.downgrade(scratch, "-1") == "0001"
+    assert migrate.downgrade(scratch, "-1") == "0002"
+    cols = _columns(scratch, "agent_principals")
+    assert not {"rotated_at", "last_used_at", "managed_by"} & set(cols)
+    assert hnsw <= _valid_indexes(scratch)  # 0002 untouched: its indexes survive
+    assert migrate.downgrade(scratch, "0001") == "0001"
     assert not (hnsw & _valid_indexes(scratch))
     assert _revision(scratch) == "0001"
     init_db(scratch)
-    assert _revision(scratch) == "0002"
+    assert _revision(scratch) == "0003"
     assert hnsw <= _valid_indexes(scratch)
     assert _diff(scratch) == []
 
 
-@pytest.mark.parametrize("target", ["base", "-2"])
+def test_rotation_state_columns_do_not_block_a_rollback(scratch: Engine) -> None:
+    """Rollback safety: the 0003 columns are additive; a row written at 0003
+    survives a downgrade to 0002 with its key intact, and the upgrade back
+    leaves the new columns NULL (no backfill, no rewrite)."""
+    init_db(scratch)
+    with scratch.begin() as c:
+        c.execute(
+            text(
+                "INSERT INTO agent_principals (id, agent_id, key_hash, enabled, max_tools,"
+                " created_at, max_skills, rotated_at, managed_by)"
+                " VALUES ('p3', 'dave', 'h3', true, 8, now(), 3, now(), 'api')"
+            )
+        )
+    assert migrate.downgrade(scratch, "-1") == "0002"
+    with scratch.connect() as c:
+        assert c.execute(
+            text("SELECT agent_id, key_hash FROM agent_principals WHERE id = 'p3'")
+        ).one() == ("dave", "h3")  # the previous image reads its own columns
+    init_db(scratch)
+    with scratch.connect() as c:
+        assert c.execute(
+            text("SELECT rotated_at IS NULL AND managed_by IS NULL FROM agent_principals")
+        ).scalar()
+
+
+@pytest.mark.parametrize("target", ["base", "-3"])
 def test_downgrade_below_baseline_is_refused_before_anything_runs(
     scratch: Engine, target: str
 ) -> None:
     init_db(scratch)
     with pytest.raises(migrate.BaselineDowngradeRefused):
         migrate.downgrade(scratch, target)
-    assert _revision(scratch) == "0002"  # nothing ran, not even 0002's downgrade
+    assert _revision(scratch) == "0003"  # nothing ran, not even 0003's downgrade
     assert {"ix_mcp_tools_embedding_hnsw"} <= _valid_indexes(scratch)
+    assert "rotated_at" in _columns(scratch, "agent_principals")
 
 
 def test_invalid_leftover_index_is_rebuilt(scratch: Engine, scratch_url: str) -> None:
     """A failed CREATE INDEX CONCURRENTLY leaves an INVALID index that
     IF NOT EXISTS would skip; 0002 must drop and rebuild it."""
     init_db(scratch)
-    migrate.downgrade(scratch, "-1")
+    migrate.downgrade(scratch, "0001")  # 0002's indexes gone: the rebuild is due
     blocker = psycopg.connect(
         make_url(scratch_url).set(drivername="postgresql").render_as_string(hide_password=False)
     )
@@ -300,7 +358,7 @@ def test_invalid_leftover_index_is_rebuilt(scratch: Engine, scratch_url: str) ->
         builder.close()
     assert "ix_mcp_tools_embedding_hnsw" not in _valid_indexes(scratch)  # INVALID leftover
     init_db(scratch)
-    assert _revision(scratch) == "0002"
+    assert _revision(scratch) == "0003"
     assert "ix_mcp_tools_embedding_hnsw" in _valid_indexes(scratch)
 
 
@@ -311,7 +369,7 @@ def test_side_table_only_database_takes_the_bridge(scratch: Engine) -> None:
     with scratch.connect() as c:
         assert migrate.schema_state(c) == "legacy"
     init_db(scratch)
-    assert _revision(scratch) == "0002"
+    assert _revision(scratch) == "0003"
     assert _diff(scratch) == []
 
 
@@ -329,11 +387,11 @@ def test_cli_upgrade_current_heads(
     assert migrate.main(["current"]) == 0  # ...so the bare call left the schema alone
     assert capsys.readouterr().out.strip() == "(none)"
     assert migrate.main(["upgrade"]) == 0
-    assert capsys.readouterr().out.strip() == "0002"
+    assert capsys.readouterr().out.strip() == "0003"
     assert migrate.main(["heads"]) == 0
-    assert capsys.readouterr().out.strip() == "0002"
+    assert capsys.readouterr().out.strip() == "0003"
     assert migrate.main(["downgrade", "-1"]) == 0
-    assert capsys.readouterr().out.strip() == "0001"
+    assert capsys.readouterr().out.strip() == "0002"
     assert migrate.main(["downgrade", "base"]) == 1
     last = capsys.readouterr().err.strip().splitlines()[-1]
     assert last.startswith("FATAL: refusing to downgrade below the baseline")

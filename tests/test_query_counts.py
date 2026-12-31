@@ -244,7 +244,9 @@ def test_skill_ingest_refreshes_planner_statistics(
 
 
 # ------------------------------------------------------------------ P-607
-def test_agent_auth_is_one_indexed_query(db: sessionmaker[Session]) -> None:
+def test_agent_auth_is_one_indexed_select_plus_a_conditional_stamp(
+    db: sessionmaker[Session],
+) -> None:
     from mcprouter.auth import SecurityConfig, hash_key, resolve_principal
     from mcprouter.models import AgentPrincipal
 
@@ -257,12 +259,72 @@ def test_agent_auth_is_one_indexed_query(db: sessionmaker[Session]) -> None:
     with db() as s, count_statements(db.kw["bind"]) as seen:
         p = resolve_principal(s, config, "Bearer key-7")
     assert p.agent_id == "agent-7"
-    assert len(seen) == 1, seen
+    selects = [st for st in seen if st.lstrip().upper().startswith("SELECT")]
+    updates = [st for st in seen if st.lstrip().upper().startswith("UPDATE")]
+    assert len(selects) == 1, seen  # the ONE indexed lookup
+    assert "agent_principals" in selects[0]
+    assert len(updates) <= 1, seen  # at most the last_used_at stamp
+    if updates:
+        # Primary-key targeted and conditional on the stored value being stale:
+        # no scan, and a request inside the window writes nothing.
+        assert "WHERE agent_principals.id =" in updates[0], updates[0]
+        assert "agent_principals.last_used_at" in updates[0], updates[0]
     with db() as s:
         s.execute(text("SET LOCAL enable_seqscan = off"))
         plan = _plan(s, "SELECT id FROM agent_principals WHERE key_hash = :h", {"h": hash_key("x")})
         s.rollback()
     assert "ix_agent_principals_key_hash" in plan, plan
+    with db() as s:
+        s.execute(text("SET LOCAL enable_seqscan = off"))
+        plan = _plan(
+            s,
+            "UPDATE agent_principals SET last_used_at = now()"
+            " WHERE id = :i AND (last_used_at IS NULL OR last_used_at < now())",
+            {"i": "agent-7"},
+        )
+        s.rollback()
+    assert "Seq Scan" not in plan, plan  # primary-key targeted: no table scan
+
+
+def test_last_used_at_is_stamped_at_most_once_per_minute(db: sessionmaker[Session]) -> None:
+    from datetime import datetime, timedelta
+
+    from sqlalchemy import select, update
+
+    from mcprouter.auth import SecurityConfig, hash_key, resolve_principal
+    from mcprouter.models import AgentPrincipal, utcnow
+
+    with db() as s:
+        s.add(AgentPrincipal(agent_id="stamped", key_hash=hash_key("key")))
+        s.commit()
+    config = SecurityConfig(agent_keys_configured=True, admin_token_hash=None, max_exposed_tools=8)
+
+    def auth() -> None:
+        with db() as s:
+            assert resolve_principal(s, config, "Bearer key").agent_id == "stamped"
+
+    def stored() -> datetime | None:
+        with db() as s:
+            return s.scalars(
+                select(AgentPrincipal.last_used_at).where(AgentPrincipal.agent_id == "stamped")
+            ).one()
+
+    assert stored() is None  # creation is not use
+    auth()
+    first = stored()
+    assert first is not None  # first auth stamps
+    auth()  # inside the window: the conditional UPDATE matches no row
+    assert stored() == first
+    with db() as s:
+        s.execute(
+            update(AgentPrincipal)
+            .where(AgentPrincipal.agent_id == "stamped")
+            .values(last_used_at=utcnow() - timedelta(minutes=2))
+        )
+        s.commit()
+    auth()  # stale again: re-stamped
+    restamped = stored()
+    assert restamped is not None and restamped > utcnow() - timedelta(minutes=1)
 
 
 def test_a_key_shared_by_two_principals_names_no_one(db: sessionmaker[Session]) -> None:

@@ -20,6 +20,10 @@ Rules (all mutation-checked in tests/test_gateway_auth.py):
 * Admin: `Authorization: Bearer <MCPR_ADMIN_TOKEN>` (`settings.admin_token`). Unset admin token outside
   dev mode => admin endpoints are 403 (fail closed). An agent key is never an
   admin credential, and bootstrap refuses an agent key equal to the admin token.
+* Failed authentication is audited (one `auth.failed` line: client IP, a
+  12-hex sha256 prefix of the presented credential, transport) and throttled
+  per client IP: 429 + Retry-After once the `auth` budget is spent. A valid
+  credential never reaches the throttle and a 429 never names an identity.
 
 The raw key is never stored, logged, or echoed in an error.
 """
@@ -94,13 +98,21 @@ def __getattr__(name: str) -> Any:
 def configure_security(app: Any, env: Mapping[str, str]) -> SecurityConfig:
     """Integrator entrypoint, called once in create_app AFTER app.state.settings,
     .engine and .session_factory exist: creates the gateway-owned tables,
-    bootstraps env principals (hash only) and installs app.state.security.
+    bootstraps env principals (hash only), installs app.state.security and
+    guarantees the app has its ONE limiter registry (D10) so failed-auth
+    throttling always has a budget (create_app wires it before this call).
     Raises AgentKeysConfigError on bad config (fail loudly at startup)."""
     from mcprouter.execution.models import init_security_db  # local: keep api->execution lazy
+    from mcprouter.limits import LimiterRegistry, make_limiters  # local: façade surface
 
     settings: Settings = app.state.settings
     config = SecurityConfig.build(settings, env)
     init_security_db(app.state.engine)
+    if not isinstance(getattr(app.state, "limiters", None), LimiterRegistry):
+        # Embedded apps (tests, alternate integrators) get a private registry
+        # here: still exactly one per app, and REST auth throttling works even
+        # when only configure_security() was called.
+        app.state.limiters = make_limiters(settings)
     with app.state.session_factory() as session:
         bootstrap_principals(session, settings, config)
         session.commit()
@@ -124,6 +136,31 @@ def _unauthorized(exc: AuthenticationError) -> HTTPException:
     )
 
 
+def _charge_failed_auth(request: Request) -> None:
+    """Audit this rejected credential and answer 429 once its client IP's budget
+    is spent.
+
+    The imports are local so this façade keeps its pinned pre-move member list
+    (tests/test_layering.py): the logic lives in `mcprouter.auth.failed_auth`.
+    """
+    from mcprouter.auth.failed_auth import TOO_MANY_AUTH_FAILURES, note_failed_auth
+    from mcprouter.limits import AUTH_FAIL_RETRY_AFTER_S
+
+    client_ip = request.client.host if request.client else None
+    exhausted = note_failed_auth(
+        request.app.state.limiters.surface("auth"),
+        client_ip,
+        request.headers.get("authorization"),
+        via="rest",
+    )
+    if exhausted:
+        raise HTTPException(
+            status_code=429,
+            detail=TOO_MANY_AUTH_FAILURES,
+            headers={"Retry-After": str(AUTH_FAIL_RETRY_AFTER_S)},
+        )
+
+
 def security_of(request: Request) -> tuple[SecurityConfig, sessionmaker[Session]]:
     """Public accessor for the installed SecurityConfig + session factory
     (503 when the app never ran configure_security)."""
@@ -136,6 +173,7 @@ def get_principal(request: Request) -> AgentPrincipal:
         try:
             return resolve_principal(session, config, request.headers.get("authorization"))
         except AuthenticationError as exc:
+            _charge_failed_auth(request)
             raise _unauthorized(exc) from None
 
 
@@ -145,8 +183,10 @@ def require_admin(request: Request) -> None:
         try:
             check_admin(session, config, request.headers.get("authorization"))
         except AuthenticationError as exc:
+            _charge_failed_auth(request)
             raise _unauthorized(exc) from None
         except PermissionError:
+            # Config state, not a guess: not a failed authentication.
             raise HTTPException(status_code=403, detail="admin token not configured") from None
 
 
