@@ -12,6 +12,8 @@ from mcprouter.api.app import create_app
 from mcprouter.settings import Settings
 from tests.conftest import TEST_DB_URL
 
+from .conftest import requires_db
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -24,6 +26,7 @@ def test_package_version_is_pyproject_version() -> None:
     assert mcprouter.__version__ == _pyproject()
 
 
+@requires_db  # the REST/MCP probe app runs the migrations on startup
 def test_rest_and_mcp_report_the_package_version() -> None:
     app = create_app(Settings(database_url=TEST_DB_URL), env={})
     try:

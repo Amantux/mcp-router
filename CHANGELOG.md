@@ -7,6 +7,16 @@ Upgrade steps: [docs/upgrade.md](docs/upgrade.md).
 
 ## [Unreleased]
 
+### Added
+
+- Configuration snapshot: `python -m mcprouter.config_transfer export|import`,
+  `GET /api/v1/config/export` and `POST /api/v1/config/import` (admin-only) and a
+  **Backup & restore** page. A versioned, secret-free document of servers, skill
+  sources, policy rules and principal caps, restored dry-run first and create-only:
+  it never writes a credential, never deletes, and reports any difference as a
+  conflict. See
+  [docs/upgrade.md](docs/upgrade.md#configuration-snapshot-secret-free).
+
 ## [0.6.0] - 2026-10-09
 
 Wave 6: security posture, full-surface test coverage with meta-tests, Alembic baseline, CI restructure.

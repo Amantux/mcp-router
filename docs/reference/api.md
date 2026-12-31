@@ -33,6 +33,13 @@ Request bodies are limited to 1 MiB (413). Validation errors are 422 with
 | `GET` | `/api/v1/analytics/suggestions` | ADMIN | Suggestions |  |
 | `POST` | `/api/v1/analytics/rollup` | ADMIN | Rollup |  |
 
+## config
+
+| method | path | auth | summary | description |
+|---|---|---|---|---|
+| `GET` | `/api/v1/config/export` | ADMIN | Export Config | Export the versioned, secret-free configuration document. |
+| `POST` | `/api/v1/config/import` | ADMIN | Import Config | Import a configuration document: dry run by default, create-only apply. |
+
 ## decision
 
 | method | path | auth | summary | description |
@@ -155,4 +162,4 @@ Request bodies are limited to 1 MiB (413). Validation errors are 422 with
 | `POST` | `/api/v1/tools/{tool_id}/enable` | ADMIN | Enable Tool |  |
 | `POST` | `/api/v1/tools/{tool_id}/disable` | ADMIN | Disable Tool |  |
 
-63 routes.
+65 routes.

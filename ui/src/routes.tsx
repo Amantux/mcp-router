@@ -11,6 +11,7 @@ import { PolicyPage } from "./pages/PolicyPage";
 import { ApprovalsPage } from "./pages/ApprovalsPage";
 import { SkillSourcesPage } from "./pages/SkillSourcesPage";
 import { SkillsPage } from "./pages/SkillsPage";
+import { BackupPage } from "./pages/BackupPage";
 import { LoadingRow } from "./components/common";
 
 // The three heaviest, least-visited pages load on demand (P-411), keeping the
@@ -33,6 +34,7 @@ const PAGES: Record<string, ReactNode> = {
   "/approvals": <ApprovalsPage />,
   "/skill-sources": <SkillSourcesPage />,
   "/skills": <SkillsPage />,
+  "/backup": <BackupPage />,
 };
 
 export const router = createBrowserRouter([

@@ -3,8 +3,10 @@
 One place for: the loopback host set, URL -> host, `redact_url` (the
 structural `scheme://host[:port]` form for any log line or message that must
 name an endpoint; free-text secret masking and control-character escaping
-are `execution.redaction`'s job), the link-local/metadata refusal, and DNS
-resolution of a host name before a connection is made to it.
+are `execution.redaction`'s job), `redact_endpoint_parts` (the visible
+endpoint an API or export document may show: userinfo, query and fragment
+are never echoed), the link-local/metadata refusal, and DNS resolution of a
+host name before a connection is made to it.
 
 Users (all at the point of USE, because endpoints also arrive via env and
 config import that bypass API validation):
@@ -34,7 +36,7 @@ import ipaddress
 import socket
 from collections.abc import Callable
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urlunsplit
 
 import httpx
 
@@ -119,6 +121,30 @@ def redact_url(url: str) -> str:
     if ":" in host:
         host = f"[{host}]"
     return f"{parts.scheme}://{host}" + (f":{port}" if port else "")
+
+
+def redact_endpoint_parts(url: str | None) -> tuple[str | None, bool]:
+    """The visible endpoint an API or export view may show, and whether anything
+    was withheld from it.
+
+    Scheme, host, port and path are kept as written. Userinfo is always dropped
+    (``https://user:pw@host/mcp`` -> ``https://host/mcp``); when a query or a
+    fragment is present the query becomes ``redacted`` and the fragment is
+    dropped (``https://host/mcp?redacted``). ``None`` and ``""`` pass through
+    untouched. Never raises: a URL `urlsplit` cannot parse (a bad port, a broken
+    IPv6 literal) is ``("<invalid url>", True)``.
+    """
+    if not url:
+        return url, False
+    try:
+        parts = urlsplit(url)
+        _ = parts.port  # a bad port raises here, so it is never echoed back
+    except ValueError:
+        return "<invalid url>", True
+    netloc = parts.netloc.rpartition("@")[2]  # userinfo (user:password@) never shows
+    dropped = "@" in parts.netloc or bool(parts.query) or bool(parts.fragment)
+    query = "redacted" if parts.query or parts.fragment else ""
+    return urlunsplit((parts.scheme, netloc, parts.path, query, "")), dropped
 
 
 def resolve_and_check(host: str) -> None:

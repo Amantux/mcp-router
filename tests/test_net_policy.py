@@ -135,3 +135,26 @@ def test_loopback_hosts_and_helpers() -> None:
     )
     assert net_policy.redact_url("http://[::1]/x") == "http://[::1]"
     assert net_policy.redact_url("https://h:bad/") == "<invalid url>"
+
+
+@pytest.mark.parametrize(
+    ("url", "visible", "dropped"),
+    [
+        ("https://mcp.example.com", "https://mcp.example.com", False),
+        ("https://mcp.example.com/mcp", "https://mcp.example.com/mcp", False),
+        ("https://mcp.example.com/mcp?api_key=k", "https://mcp.example.com/mcp?redacted", True),
+        ("https://mcp.example.com/mcp#frag", "https://mcp.example.com/mcp?redacted", True),
+        ("https://user:pw@mcp.example.com/mcp", "https://mcp.example.com/mcp", True),
+        (
+            "https://user:pw@mcp.example.com:8443/mcp?api_key=k",
+            "https://mcp.example.com:8443/mcp?redacted",
+            True,
+        ),
+        ("https://mcp.example.com:bad/mcp", "<invalid url>", True),
+        (None, None, False),
+        ("", "", False),
+    ],
+)
+def test_redact_endpoint_parts(url: str | None, visible: str | None, dropped: bool) -> None:
+    """One endpoint scrubber: userinfo, query and fragment are never echoed."""
+    assert net_policy.redact_endpoint_parts(url) == (visible, dropped)

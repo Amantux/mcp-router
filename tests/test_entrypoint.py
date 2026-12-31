@@ -8,38 +8,80 @@ with STUB_DB_RC when set. No docker, no database."""
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import sys
+import tempfile
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 
+import mcprouter
+
+from .conftest import EXEC_DIR_AVAILABLE
+
 ROOT = Path(__file__).resolve().parents[1]
 ENTRYPOINT = ROOT / "scripts" / "docker-entrypoint.sh"
+#: Where this process imported `mcprouter` from: ``src`` for a bare checkout, a
+#: ``site-packages`` for an install. The cases point the child's ``HOME`` at a
+#: temp dir (so it cannot read a real settings file), which also moves the user
+#: site (``~/.local``): a ``pip install --user`` tree disappears from that
+#: interpreter. Only the DB-wait heredoc imports a dependency (``sqlalchemy``),
+#: so handing over the package root alone left it failing while everything else
+#: passed; hand the child every directory this process imports from instead.
+PACKAGE_ROOT = Path(mcprouter.__file__).absolute().parents[1]
+_CHILD_PYTHONPATH = os.pathsep.join(
+    dict.fromkeys(
+        [
+            str(PACKAGE_ROOT),
+            *(p for p in sys.path if p and os.path.isdir(p)),
+            *filter(None, [os.environ.get("PYTHONPATH")]),
+        ]
+    )
+)
 TOKEN = "t" * 40  # >= 32 chars (P-106 minimum)
 DSN = "postgresql+psycopg://mcprouter:canary-db-pw@127.0.0.1:1/mcprouter"
 
+# These tests write a `python` shim and execute it. Where no writable directory
+# allows execution (a checkout mounted noexec next to a noexec /tmp) the shim
+# cannot run and every case would fail on empty output for a reason the case is
+# not about: skip the module and say so.
+pytestmark = pytest.mark.skipif(
+    not EXEC_DIR_AVAILABLE, reason="no writable directory allows executing a file"
+)
+
 
 @pytest.fixture()
-def stub_bin(tmp_path: Path) -> Path:
-    bindir = tmp_path / "bin"
-    bindir.mkdir()
-    py = bindir / "python"
-    py.write_text(
-        "#!/bin/sh\n"
-        'if [ "${1:-}" = "-" ] && [ -n "${STUB_DB_RC:-}" ]; then\n'
-        '  cat >/dev/null; exit "$STUB_DB_RC"\n'
-        "fi\n"
-        'if [ "${1:-}" = "-m" ] && [ "${2:-}" = "mcprouter.migrate" ]; then\n'
-        '  echo "MIGRATE_ARGV: $*" >&2; exit "${STUB_MIGRATE_RC:-0}"\n'
-        "fi\n"
-        'exec "$REAL_PYTHON" "$@"\n'
-    )
-    uv = bindir / "uvicorn"
-    uv.write_text('#!/bin/sh\necho "UVICORN_ARGV: $*"\n')
-    for f in (py, uv):
-        f.chmod(0o755)
-    return bindir
+def stub_bin() -> Iterator[Path]:
+    """The `python` and `uvicorn` shims, in a directory that can execute them.
+
+    The entrypoint finds `python` through PATH, so the shims must be executable:
+    `tmp_path` can sit on a ``noexec`` filesystem (a sandbox /tmp, or
+    ``pytest --basetemp``), where the fixture would produce empty output for a
+    reason the cases are not about. Build them under the exec-safe temp root
+    ``conftest`` probed instead; data paths stay in `tmp_path`.
+    """
+    bindir = Path(tempfile.mkdtemp(prefix="mcpr-shim-"))
+    try:
+        py = bindir / "python"
+        py.write_text(
+            "#!/bin/sh\n"
+            'if [ "${1:-}" = "-" ] && [ -n "${STUB_DB_RC:-}" ]; then\n'
+            '  cat >/dev/null; exit "$STUB_DB_RC"\n'
+            "fi\n"
+            'if [ "${1:-}" = "-m" ] && [ "${2:-}" = "mcprouter.migrate" ]; then\n'
+            '  echo "MIGRATE_ARGV: $*" >&2; exit "${STUB_MIGRATE_RC:-0}"\n'
+            "fi\n"
+            'exec "$REAL_PYTHON" "$@"\n'
+        )
+        uv = bindir / "uvicorn"
+        uv.write_text('#!/bin/sh\necho "UVICORN_ARGV: $*"\n')
+        for f in (py, uv):
+            f.chmod(0o755)
+        yield bindir
+    finally:
+        shutil.rmtree(bindir, ignore_errors=True)
 
 
 def run(
@@ -49,7 +91,7 @@ def run(
         "PATH": f"{stub_bin}:{os.environ.get('PATH', '/usr/bin:/bin')}",
         "HOME": str(tmp_path),
         "REAL_PYTHON": sys.executable,
-        "PYTHONPATH": os.environ.get("PYTHONPATH"),
+        "PYTHONPATH": _CHILD_PYTHONPATH,
         "MCPR_DATA_DIR": str(tmp_path / "data"),
         "MCPR_SKILLS_CACHE_DIR": str(tmp_path / "skills"),
         "MCPR_MODELS_CACHE_DIR": str(tmp_path / "models"),

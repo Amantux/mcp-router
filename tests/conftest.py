@@ -19,8 +19,63 @@ from __future__ import annotations
 
 import os
 import re
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
 
 import pytest
+
+# The suite also has to run from a bare checkout (no editable install): this
+# tree's src/ must be importable here and by the child processes the suites
+# spawn (`python -m mcprouter`, `python -c "import mcprouter..."`). A no-op when
+# the package is installed, as it is under `make check`.
+try:
+    import mcprouter  # noqa: F401
+except ModuleNotFoundError:
+    _SRC = str(Path(__file__).resolve().parents[1] / "src")
+    sys.path.insert(0, _SRC)
+    os.environ["PYTHONPATH"] = os.pathsep.join(
+        [_SRC, *filter(None, [os.environ.get("PYTHONPATH")])]
+    )
+
+
+def _exec_tmp_root() -> tuple[Path | None, bool]:
+    """A temp root whose files can actually be executed, and whether one exists.
+
+    `tmp_path` follows the system temp dir, and the entrypoint tests run a
+    `python` shim they write there; some sandboxes (and CI images) mount /tmp
+    ``noexec``, which would make those tests silently produce no output. Probe
+    once at import: keep the default when it can exec, else point TMPDIR at a
+    writable directory that can (in the checkout, a venv, or the home cache).
+    A ``root`` of ``None`` means the default stayed usable; ``False`` means no
+    writable directory on this machine allows execution, so a test that has to
+    exec a file it wrote cannot run here.
+    """
+    default = Path(tempfile.gettempdir())
+    candidates = [default, Path(__file__).resolve().parents[1] / ".pytest-tmp"]
+    if sys.prefix != sys.base_prefix:  # a venv: its root is writable and exec
+        candidates.append(Path(sys.prefix) / ".pytest-tmp")
+    candidates += [Path.home() / ".cache" / "pytest-tmp"]
+    for root in candidates:
+        probe = root / f".mcpr-exec-probe-{os.getpid()}"
+        try:
+            root.mkdir(parents=True, exist_ok=True)
+            probe.write_text("#!/bin/sh\nexit 0\n")
+            probe.chmod(0o700)
+            if subprocess.run([str(probe)], capture_output=True, timeout=10).returncode == 0:
+                return (None, True) if root == default else (root, True)
+        except (OSError, subprocess.SubprocessError):
+            continue
+        finally:
+            probe.unlink(missing_ok=True)
+    return None, False
+
+
+_EXEC_TMP, EXEC_DIR_AVAILABLE = _exec_tmp_root()
+if _EXEC_TMP is not None:
+    os.environ["TMPDIR"] = str(_EXEC_TMP)
+    tempfile.tempdir = None
 
 # Before the first import of tests.support: keep pytest's assert rewriting there.
 pytest.register_assert_rewrite("tests.support")
@@ -29,7 +84,7 @@ from mcprouter.settings import Settings  # noqa: E402
 from tests.support import db as _testdb  # noqa: E402
 from tests.support.db import TEST_DB_URL  # noqa: E402
 
-__all__ = ["TEST_DB_URL", "requires_db"]
+__all__ = ["EXEC_DIR_AVAILABLE", "TEST_DB_URL", "requires_db"]
 
 # Shared fixture modules (tests/support/). sec_db lives in support.execution;
 # db = per-worker test database (E5); settings/route_hits are E1/E2's.
@@ -65,8 +120,25 @@ def _is_xdist_controller(config: pytest.Config) -> bool:
     return not hasattr(config, "workerinput") and config.getoption("dist", "no") != "no"
 
 
+def _cpu_quota() -> int | None:
+    """CPUs this process may actually use (cgroup v2 ``cpu.max``), if limited.
+
+    ``os.cpu_count()`` reports the host's cores inside a container; with a
+    smaller quota, ``-n auto`` oversubscribes and wall-clock guards (the
+    redaction backtracking test allows 1.5 s) fail for lack of CPU rather than
+    for a regression.
+    """
+    try:
+        quota, period = Path("/sys/fs/cgroup/cpu.max").read_text().split()[:2]
+        if quota == "max":
+            return None
+        return max(1, int(quota) // int(period))
+    except (OSError, ValueError):
+        return None
+
+
 def pytest_xdist_auto_num_workers(config: pytest.Config) -> int:
-    return min(os.cpu_count() or 1, MAX_AUTO_WORKERS)
+    return min(_cpu_quota() or os.cpu_count() or 1, MAX_AUTO_WORKERS)
 
 
 def pytest_configure(config: pytest.Config) -> None:

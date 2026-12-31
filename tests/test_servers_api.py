@@ -16,7 +16,7 @@ from testbed.harness import InprocFleet, stdio_command_for_index, stdio_env
 
 from mcprouter.api.app import create_app
 from mcprouter.discovery import DiscoveryService
-from mcprouter.models import ExecutionRecord, PolicyRule
+from mcprouter.models import ExecutionRecord, MCPServerRecord, PolicyRule
 from mcprouter.settings import Settings
 
 from .conftest import TEST_DB_URL, requires_db
@@ -234,7 +234,8 @@ def test_refresh_of_disabled_server_conflicts(client: TestClient, fleet: InprocF
     assert resp.status_code == 409 and resp.json() == {"detail": "server is disabled"}
 
 
-def test_endpoint_query_secrets_are_redacted(client: TestClient) -> None:
+def test_endpoint_secrets_are_redacted(db: SF, client: TestClient) -> None:
+    """A query string and userinfo are both credentials: neither is echoed."""
     r = client.post(
         "/api/v1/servers",
         json={
@@ -245,7 +246,22 @@ def test_endpoint_query_secrets_are_redacted(client: TestClient) -> None:
     )
     assert r.status_code == 201
     assert r.json()["endpoint"] == "https://mcp.example.com/mcp?redacted"
-    assert SECRET not in client.get("/api/v1/servers").text
+    # Userinfo bypasses API validation when a row arrives from env or config
+    # import: the read path drops it too (net_policy.redact_endpoint_parts).
+    with db() as s, s.begin():
+        s.add(
+            MCPServerRecord(
+                name="legacy",
+                transport="streamable-http",
+                endpoint=f"https://user:{SECRET}@mcp.example.com/mcp?api_key={SECRET}",
+            )
+        )
+    listed = client.get("/api/v1/servers")
+    assert SECRET not in listed.text
+    assert {s["name"]: s["endpoint"] for s in listed.json()} == {
+        "legacy": "https://mcp.example.com/mcp?redacted",
+        "zap": "https://mcp.example.com/mcp?redacted",
+    }
 
 
 def test_delete_refused_with_execution_history(

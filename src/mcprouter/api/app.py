@@ -41,6 +41,7 @@ from mcprouter.api.body_limit import BodySizeLimitMiddleware
 from mcprouter.api.deps_auth import configure_security
 from mcprouter.api.errors import install_error_handlers
 from mcprouter.api.routes_analytics import install_analytics
+from mcprouter.api.routes_config import router as config_router
 from mcprouter.api.routes_decision import router as decision_router
 from mcprouter.api.routes_execute import router as execute_router
 from mcprouter.api.routes_executions import router as executions_router
@@ -195,6 +196,8 @@ def create_app(
     app.include_router(models_router)
     app.include_router(decision_router)
     app.include_router(executions_router)
+    # Config export: the versioned, secret-free document (idea 351).
+    app.include_router(config_router)
 
     # Routing: policy-backed scope (ONE policy implementation) + model deadline.
     scope_resolver = policy_scope_resolver(factory, security)

@@ -197,7 +197,10 @@ router on loopback or a private network:
 ## Upgrades and backups
 
 See [upgrade.md](upgrade.md): `pg_dump` before every upgrade, which volumes
-matter, schema migrations and downgrades.
+matter, schema migrations and downgrades. To carry the *configuration* to another
+host (or review it in a diff), take a
+[configuration snapshot](upgrade.md#configuration-snapshot-secret-free) — it is
+not a database backup and does not replace the dump.
 
 ## Releases
 
