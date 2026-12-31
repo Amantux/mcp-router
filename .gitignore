@@ -3,6 +3,8 @@ __pycache__/
 *.pyc
 .env
 .pytest_cache/
+HEAD
+.pytest-db/
 .pytest-tmp/
 .mypy_cache/
 .ruff_cache/

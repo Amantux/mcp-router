@@ -7,6 +7,30 @@ Upgrade steps: [docs/upgrade.md](docs/upgrade.md).
 
 ## [Unreleased]
 
+### Added
+
+- `scripts/test-db.sh` (also a prerequisite of `make test-fast` and
+  `make test-full`): makes the tests' PostgreSQL server reachable and is safe
+  to re-run. It starts the compose dev database when Docker is available and
+  otherwise an embedded PostgreSQL 16 with pgvector (the `pgserver` wheel), so
+  the database-backed suite also runs where there is no Docker daemon. A bare
+  `pytest` run uses the same script when the server is not listening
+  (`tests/support/db.py`; `MCPR_AUTOSTART_TEST_DB=0` opts out), so the suite no
+  longer half-fails on a checkout with no database.
+
+### Fixed
+
+- `uv.lock`: `filelock` at the patched 4.3.0 and `transformers` at 5.25.0, so
+  dependency-review and pip-audit stop flagging the lock (GHSA-5qxg-3g64-7g62,
+  GHSA-gqj6-5294-r46r, GHSA-8f2v-28m2-26xx for `filelock` 4.0.12 and
+  GHSA-p9cj-vqc4-6qf6 for `transformers` 5.19.0). The dependabot re-resolve of
+  `filelock` to 4.3.0 (merge #49, the first change of the first red nightly) is
+  kept rather than reverted: the nightly regression was the lock churn, and
+  this lock re-resolves with zero diff (`uv lock --check` and `uv lock` both
+  clean). `transformers` 5.25.0 drags the rest of the `[inference]` stack:
+  `huggingface-hub` 2.8.0, `sentence-transformers` 6.3.0, `tokenizers` 0.23.3,
+  `hf-xet` 1.8.2, plus the new transitive `kernels` and `tomlkit`.
+
 ## [0.6.0] - 2026-10-09
 
 Wave 6: security posture, full-surface test coverage with meta-tests, Alembic baseline, CI restructure.

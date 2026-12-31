@@ -57,7 +57,20 @@ Tests that touch the database are marked `requires_db`. They need the dev
 database from `make db-up` (port 5434). CI uses its own Postgres service on
 5432 through `MCPR_DATABASE_URL`.
 
-**When the database is down, those tests are skipped, not failed.** A run can
+`scripts/test-db.sh` (also run by `make test-fast` and `make test-full`) makes
+that server reachable and is safe to run repeatedly: it returns at once when the
+port already accepts connections, starts the compose dev database when Docker
+is available, and otherwise installs an embedded PostgreSQL 16 with pgvector
+from the `pgserver` wheel (cached under `~/.cache/mcprouter-test-db`; needs no
+root and no Docker daemon). The first embedded run downloads the wheel.
+
+A bare `pytest` run does this too: when the server is not listening,
+`tests/support/db.py` runs the same script once before provisioning the test
+databases, so a fresh checkout needs no manual step. Set
+`MCPR_AUTOSTART_TEST_DB=0` to keep pytest from starting one.
+
+**When the database is down, those tests are skipped, not failed** (this only
+happens once starting it has failed, or with autostart disabled). A run can
 look green with hundreds of tests skipped. Guard against it:
 
 - set `MCPR_REQUIRE_DB=1` so a missing database fails the run;
