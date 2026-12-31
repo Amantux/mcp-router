@@ -39,7 +39,8 @@ dev = [
 # without it. CPU-only torch on this dev box; CUDA wheels on the target laptop.
 inference = [
   "torch>=2.4",
-  "transformers>=4.48",
+  # Pinned to the GHSA-p9cj-vqc4-6qf6 fix; 5.19.0 and older are vulnerable.
+  "transformers==5.25.0",
   "sentence-transformers>=3.3",
   "laya==0.4.0",
 ]
