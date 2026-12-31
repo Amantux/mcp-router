@@ -18,6 +18,24 @@ Upgrade steps: [docs/upgrade.md](docs/upgrade.md).
   (`tests/support/db.py`; `MCPR_AUTOSTART_TEST_DB=0` opts out), so the suite no
   longer half-fails on a checkout with no database.
 
+### Fixed
+
+- `uv.lock`: `filelock` at the patched 4.3.0 and `transformers` at 5.25.0, so
+  dependency-review and pip-audit stop flagging the lock (GHSA-5qxg-3g64-7g62,
+  GHSA-gqj6-5294-r46r, GHSA-8f2v-28m2-26xx for `filelock` 4.0.12 and
+  GHSA-p9cj-vqc4-6qf6 for `transformers` 5.19.0). The dependabot re-resolve of
+  `filelock` to 4.3.0 (merge #49, the first change of the first red nightly) is
+  kept rather than reverted: the nightly regression was the lock churn, and
+  this lock re-resolves with zero diff (`uv lock --check` and `uv lock` both
+  clean). `transformers` 5.25.0 drags the rest of the `[inference]` stack:
+  `huggingface-hub` 2.8.0, `sentence-transformers` 6.3.0, `tokenizers` 0.23.3,
+  `hf-xet` 1.8.2, plus the new transitive `kernels` and `tomlkit`.
+- `ui` lockfile: `vite` at the patched 7.3.8 (GHSA-p4f5-76q4-ffq7, the
+  network-exposed dev-server RCE), `parse5` at 8.1.1 (GHSA-wp8c-jm64-5g84)
+  and `js-yaml` at 4.3.3 (GHSA-2xrw-5p2q-h55j), plus the in-range `semver`,
+  `minimatch` and `glob-match` bumps, so `npm audit --audit-level=high` is
+  clean again (`npm audit fix`; in-range bumps only, no structural change).
+
 ## [0.6.0] - 2026-10-09
 
 Wave 6: security posture, full-surface test coverage with meta-tests, Alembic baseline, CI restructure.
