@@ -37,6 +37,7 @@ from mcprouter.discovery import (
     ServerNotFoundError,
     ServerRegistration,
     SyncReport,
+    TestResult,
     delete_server,
     import_config,
     register_server,
@@ -94,6 +95,11 @@ class ServerOut(_Wire):
     version: str | None
     last_discovered_at: datetime | None
     last_health_at: datetime | None
+    # Last discovery failure (curated ConnectorError kind/message; cleared by
+    # the next successful sync). Already API-safe: no redaction needed.
+    last_error_kind: str | None
+    last_error_at: datetime | None
+    last_error_message: str | None
     tool_count: int
     env_names: list[str]
 
@@ -118,6 +124,18 @@ class RefreshOut(_Wire):
     unchanged: int
     skipped: int
     latency_ms: float
+
+
+class TestOut(_Wire):
+    # The verdict of one connect attempt — the payload, not the status code.
+    # ``kind``/``message`` are the curated ConnectorError fields (``None``
+    # when ``ok``); ``tool_count`` is what the attempt would have listed.
+
+    ok: bool
+    kind: str | None
+    message: str | None
+    latency_ms: float
+    tool_count: int
 
 
 # ----------------------------------------------------------------- helpers
@@ -148,6 +166,9 @@ def _views(session: Session, servers: list[MCPServerRecord]) -> list[ServerOut]:
             version=s.server_version,
             last_discovered_at=s.last_discovered_at,
             last_health_at=s.last_health_at,
+            last_error_kind=s.last_error_kind,
+            last_error_at=s.last_error_at,
+            last_error_message=s.last_error_message,
             tool_count=counts.get(s.id, 0),
             env_names=names.get(s.id, []),
         )
@@ -278,6 +299,33 @@ async def refresh_server(server_id: str, request: Request) -> RefreshOut:
         unchanged=report.unchanged,
         skipped=report.skipped,
         latency_ms=round(report.latency_ms, 2),
+    )
+
+
+@router.post("/{server_id}/test", response_model=TestOut)
+async def test_server_connection(server_id: str, request: Request) -> TestOut:
+    """One read-only connect attempt; the verdict is the payload, not the status.
+
+    Exactly one connection attempt (connector-factory scoped, bounded by its
+    own connect timeout). ``ok=false`` — with the curated ``kind``/``message``
+    — is HTTP 200: a dead server is an answer, not a server error. The catalog
+    is never written: no listing apply, no status/health change, no last-error
+    write (that stays with sync). Disabled servers are refused like refresh
+    (409); unknown ids are 404.
+    """
+    svc = _service(request)
+    try:
+        result: TestResult = await svc.test_connection(server_id)
+    except ServerNotFoundError:
+        raise _not_found() from None
+    except ServerDisabledError as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, exc.message) from None
+    return TestOut(
+        ok=result.ok,
+        kind=result.kind,
+        message=result.message,
+        latency_ms=round(result.latency_ms, 2),
+        tool_count=result.tool_count,
     )
 
 
