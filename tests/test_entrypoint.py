@@ -14,6 +14,8 @@ from pathlib import Path
 
 import pytest
 
+from .conftest import requires_db
+
 ROOT = Path(__file__).resolve().parents[1]
 ENTRYPOINT = ROOT / "scripts" / "docker-entrypoint.sh"
 TOKEN = "t" * 40  # >= 32 chars (P-106 minimum)
@@ -81,6 +83,7 @@ def _host(out: str) -> str:
 # --- P-101 (D1): bind posture ------------------------------------------------
 
 
+@requires_db
 def test_no_admin_token_binds_loopback_and_warns(stub_bin: Path, tmp_path: Path) -> None:
     r = run(stub_bin, tmp_path, {})
     assert r.returncode == 0, r.stderr
@@ -88,6 +91,7 @@ def test_no_admin_token_binds_loopback_and_warns(stub_bin: Path, tmp_path: Path)
     assert "WARNING: admin API open; listening on loopback only; set MCPR_ADMIN_TOKEN" in r.stderr
 
 
+@requires_db
 def test_admin_token_binds_all_interfaces(stub_bin: Path, tmp_path: Path) -> None:
     r = run(stub_bin, tmp_path, {"MCPR_ADMIN_TOKEN": TOKEN, "MCPR_ALLOWED_HOSTS": "router.lan"})
     assert r.returncode == 0, r.stderr
@@ -96,6 +100,7 @@ def test_admin_token_binds_all_interfaces(stub_bin: Path, tmp_path: Path) -> Non
     assert TOKEN not in r.stdout + r.stderr
 
 
+@requires_db
 def test_admin_token_file_binds_all_interfaces(stub_bin: Path, tmp_path: Path) -> None:
     f = tmp_path / "admin"
     f.write_text(TOKEN + "\n")
@@ -105,12 +110,14 @@ def test_admin_token_file_binds_all_interfaces(stub_bin: Path, tmp_path: Path) -
     assert TOKEN not in r.stdout + r.stderr
 
 
+@requires_db
 def test_token_without_allowed_hosts_warns_about_421(stub_bin: Path, tmp_path: Path) -> None:
     r = run(stub_bin, tmp_path, {"MCPR_ADMIN_TOKEN": TOKEN})
     assert _host(r.stdout) == "0.0.0.0"
     assert "MCPR_ALLOWED_HOSTS is empty" in r.stderr
 
 
+@requires_db
 def test_allow_open_dev_binds_all_interfaces_with_warning(stub_bin: Path, tmp_path: Path) -> None:
     r = run(stub_bin, tmp_path, {"MCPR_ALLOW_OPEN_DEV": "1"})
     assert r.returncode == 0, r.stderr
@@ -118,6 +125,7 @@ def test_allow_open_dev_binds_all_interfaces_with_warning(stub_bin: Path, tmp_pa
     assert "MCPR_ALLOW_OPEN_DEV=1 binds ALL interfaces" in r.stderr
 
 
+@requires_db
 def test_agent_keys_without_token_still_loopback(stub_bin: Path, tmp_path: Path) -> None:
     r = run(stub_bin, tmp_path, {"MCPR_AGENT_KEYS": "a:" + "k" * 40})
     assert r.returncode == 0, r.stderr
@@ -125,6 +133,7 @@ def test_agent_keys_without_token_still_loopback(stub_bin: Path, tmp_path: Path)
     assert "admin API locked (agent keys set); listening on loopback only" in r.stderr
 
 
+@requires_db
 def test_single_worker_and_port(stub_bin: Path, tmp_path: Path) -> None:
     r = run(stub_bin, tmp_path, {"MCPR_ADMIN_TOKEN": TOKEN, "MCPR_PORT": " 8871 "})
     argv = _argv(r.stdout)
@@ -180,6 +189,7 @@ def test_unreachable_db_exits_1_without_dsn_password(stub_bin: Path, tmp_path: P
     assert "UVICORN_ARGV" not in r.stdout
 
 
+@requires_db
 def test_pass_through_command_runs_after_guards(stub_bin: Path, tmp_path: Path) -> None:
     r = run(stub_bin, tmp_path, {"MCPR_ADMIN_TOKEN": TOKEN}, "echo", "passthrough-ok")
     assert r.returncode == 0, r.stderr
@@ -193,6 +203,7 @@ def test_pass_through_command_runs_after_guards(stub_bin: Path, tmp_path: Path) 
 # --- E6 flag 4: schema upgrade before serving ----------------------------------
 
 
+@requires_db
 def test_server_path_migrates_before_uvicorn(stub_bin: Path, tmp_path: Path) -> None:
     """Upgrade runs once on the server path (ordering: see the failure test)."""
     r = run(stub_bin, tmp_path, {"MCPR_ADMIN_TOKEN": TOKEN})
@@ -202,6 +213,7 @@ def test_server_path_migrates_before_uvicorn(stub_bin: Path, tmp_path: Path) -> 
     assert _argv(r.stdout)[0] == "--factory"
 
 
+@requires_db
 def test_failed_migration_never_serves(stub_bin: Path, tmp_path: Path) -> None:
     r = run(stub_bin, tmp_path, {"MCPR_ADMIN_TOKEN": TOKEN, "STUB_MIGRATE_RC": "1"})
     assert r.returncode == 1
@@ -209,6 +221,7 @@ def test_failed_migration_never_serves(stub_bin: Path, tmp_path: Path) -> None:
     assert "UVICORN_ARGV" not in r.stdout
 
 
+@requires_db
 def test_pass_through_command_does_not_migrate(stub_bin: Path, tmp_path: Path) -> None:
     r = run(stub_bin, tmp_path, {"MCPR_ADMIN_TOKEN": TOKEN}, "echo", "ok")
     assert r.returncode == 0 and "MIGRATE_ARGV" not in r.stdout + r.stderr

@@ -36,6 +36,7 @@ MANAGEMENT = [
     ("POST", "/api/v1/servers/import", {"mcpServers": {}}),
     ("GET", "/api/v1/servers/00000000-0000-0000-0000-000000000000", None),
     ("POST", "/api/v1/servers/00000000-0000-0000-0000-000000000000/refresh", None),
+    ("POST", "/api/v1/servers/00000000-0000-0000-0000-000000000000/test", None),
     ("DELETE", "/api/v1/servers/00000000-0000-0000-0000-000000000000", None),
     ("PATCH", "/api/v1/servers/00000000-0000-0000-0000-000000000000", {"enabled": False}),
     ("GET", "/api/v1/tools", None),

@@ -6,6 +6,17 @@ import { ServersPage } from "./ServersPage";
 
 const GH = { id: "s1", name: "github", transport: "stdio", env_names: [], enabled: true, status: "healthy", tool_count: 12, last_discovered_at: "2026-10-01T00:00:00Z" };
 const WEB = { id: "s2", name: "web", transport: "streamable-http", endpoint: "https://mcp.example.com/mcp", enabled: false, status: "offline", tool_count: 3 };
+const BROKEN = {
+  id: "s3",
+  name: "broken",
+  transport: "stdio",
+  enabled: true,
+  status: "offline",
+  tool_count: 0,
+  last_error_kind: "spawn_failed",
+  last_error_message: "command not found: npx",
+  last_error_at: "2026-10-01T12:04:00Z",
+};
 
 function routes(extra: Parameters<typeof mockFetch>[0] = {}) {
   return mockFetch({ "GET /api/v1/servers": () => ({ json: [GH, WEB] }), ...extra });
@@ -85,6 +96,72 @@ describe("ServersPage", () => {
     await user.click(within(dialog).getByRole("button", { name: "Register server" }));
     await waitFor(() => expect(callsTo(calls, "POST", "/api/v1/servers").map((c) => c.body)).toEqual([{ name: "files", transport: "stdio", command: ["uvx", "mcp-files", "--root /srv/data"] }]));
     await waitFor(() => expect(callsTo(calls, "GET", "/api/v1/servers").length).toBeGreaterThan(1));
+  });
+
+  it("explains an offline server's last failure under its badge, and only there", async () => {
+    mockFetch({ "GET /api/v1/servers": () => ({ json: [GH, WEB, BROKEN] }) });
+    renderWithProviders(<ServersPage />, { route: "/servers" });
+    const table = await screen.findByRole("table", { name: "Servers" });
+    const [, gh, web, broken] = within(table).getAllByRole("row");
+    // Status cell: badge plus the caption for a recorded failure.
+    const brokenStatus = within(broken).getAllByRole("cell")[3];
+    expect(brokenStatus.textContent).toContain("offline — spawn_failed: command not found: npx (");
+    expect(brokenStatus.textContent).toMatch(/\(\d{2}:\d{2}\)$/);
+    // A healthy server, and an offline one with no recorded reason, keep the badge alone.
+    expect(within(gh).getAllByRole("cell")[3].textContent).toBe("healthy");
+    expect(within(web).getAllByRole("cell")[3].textContent).toBe("offline");
+  });
+
+  it("tests a server in place: busy label, then the verdict, without reloading the list", async () => {
+    const user = userEvent.setup();
+    let release!: (r: { json: unknown }) => void;
+    const { calls } = routes({
+      "POST /api/v1/servers/s1/test": () => new Promise<{ json: unknown }>((resolve) => (release = resolve)),
+    });
+    renderWithProviders(<ServersPage />, { route: "/servers" });
+    const table = await screen.findByRole("table", { name: "Servers" });
+    const gh = within(table).getAllByRole("row")[1];
+    await user.click(within(gh).getByRole("button", { name: "Test" }));
+    const busy = within(gh).getByRole("button", { name: "Testing…" });
+    expect((busy as HTMLButtonElement).disabled).toBe(true);
+    release({ json: { ok: true, kind: null, message: null, latency_ms: 48, tool_count: 12 } });
+    expect(await within(gh).findByText("OK — 12 tools (48 ms)")).toBeTruthy();
+    expect(within(gh).getByRole("button", { name: "Test" })).toBeTruthy();
+    expect(callsTo(calls, "POST", "/api/v1/servers/s1/test")).toHaveLength(1);
+    expect(callsTo(calls, "GET", "/api/v1/servers")).toHaveLength(1);
+  });
+
+  it("shows a failed test verdict inline and replaces another row's verdict", async () => {
+    const user = userEvent.setup();
+    const { calls } = routes({
+      "POST /api/v1/servers/s1/test": () => ({ json: { ok: true, kind: null, message: null, latency_ms: 48, tool_count: 12 } }),
+      "POST /api/v1/servers/s2/test": () => ({
+        json: { ok: false, kind: "spawn_failed", message: "command not found: npx", latency_ms: 2, tool_count: 0 },
+      }),
+    });
+    renderWithProviders(<ServersPage />, { route: "/servers" });
+    const table = await screen.findByRole("table", { name: "Servers" });
+    const [, gh, web] = within(table).getAllByRole("row");
+    await user.click(within(gh).getByRole("button", { name: "Test" }));
+    expect(await within(gh).findByText("OK — 12 tools (48 ms)")).toBeTruthy();
+    await user.click(within(web).getByRole("button", { name: "Test" }));
+    expect(await within(web).findByText("Test failed — spawn_failed: command not found: npx")).toBeTruthy();
+    expect(within(gh).queryByText("OK — 12 tools (48 ms)")).toBeNull();
+    expect(callsTo(calls, "POST", "/api/v1/servers/s2/test")).toHaveLength(1);
+  });
+
+  it("reports a refused test (409) through the notification instead of an inline verdict", async () => {
+    const user = userEvent.setup();
+    routes({
+      "POST /api/v1/servers/s2/test": () => ({ status: 409, json: { detail: "server is disabled; enable it before testing" } }),
+    });
+    renderWithProviders(<ServersPage />, { route: "/servers" });
+    const table = await screen.findByRole("table", { name: "Servers" });
+    const web = within(table).getAllByRole("row")[2];
+    await user.click(within(web).getByRole("button", { name: "Test" }));
+    expect(await screen.findByText("Test server “web” failed (HTTP 409)")).toBeTruthy();
+    expect(screen.getByText("Server is disabled; enable it before testing.")).toBeTruthy();
+    expect(within(web).queryByText(/OK —|Test failed —/)).toBeNull();
   });
 
   it("a refused delete closes the dialog and shows the backend's reason, not the generic conflict advice", async () => {

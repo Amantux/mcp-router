@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   Button,
   Caption1,
@@ -12,9 +12,9 @@ import {
   Tooltip,
 } from "@fluentui/react-components";
 import { AddRegular, ArrowSyncRegular, ServerRegular, DeleteRegular } from "@fluentui/react-icons";
-import { deleteServer, listServers, refreshServer, setServerEnabled } from "../api/client";
-import type { MCPServer } from "../api/types";
-import { ConfirmDialog, EmptyState, ErrorState, fmtInt, fmtTime, LoadingRow, PageHeader, StatusBadge, useCommonStyles } from "../components/common";
+import { deleteServer, listServers, refreshServer, setServerEnabled, testServer } from "../api/client";
+import type { MCPServer, ServerTestResult } from "../api/types";
+import { ConfirmDialog, EmptyState, ErrorState, fmtClock, fmtInt, fmtTime, LoadingRow, PageHeader, StatusBadge, useCommonStyles } from "../components/common";
 import { useNotify } from "../components/Notifications";
 import { useLoader } from "../hooks/useLoader";
 import { Link } from "react-router";
@@ -29,16 +29,27 @@ function endpointLabel(s: MCPServer): string {
   return s.endpoint ?? "—";
 }
 
+/** "kind: message" with either half missing, for last-error and test captions. */
+function errorReason(kind: string | null | undefined, message: string | null | undefined): string {
+  return [kind, message].filter(Boolean).join(": ");
+}
+
 export function ServersPage() {
   const c = useCommonStyles();
   const notify = useNotify();
   const servers = useLoader("Load servers", (sig) => listServers(sig), []);
   const [registerOpen, setRegisterOpen] = useState(false);
   const [refreshing, setRefreshing] = useState<Set<string>>(new Set());
+  const [testing, setTesting] = useState<Set<string>>(new Set());
+  // One inline verdict at a time; a reload or another row's test replaces it.
+  const [testResult, setTestResult] = useState<{ id: string; verdict: ServerTestResult } | null>(null);
   const [toggling, setToggling] = useState<string | null>(null);
   const [confirmDisable, setConfirmDisable] = useState<MCPServer | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<MCPServer | null>(null);
   const [deleting, setDeleting] = useState(false);
+
+  // The reloaded list is the source of truth again: drop an older test verdict.
+  useEffect(() => setTestResult(null), [servers.data]);
 
   const doDelete = async (srv: MCPServer) => {
     setDeleting(true);
@@ -67,6 +78,24 @@ export function ServersPage() {
     } finally {
       setRefreshing((r) => {
         const next = new Set(r);
+        next.delete(srv.id);
+        return next;
+      });
+    }
+  };
+
+  const doTest = async (srv: MCPServer) => {
+    setTesting((t) => new Set(t).add(srv.id));
+    setTestResult(null);
+    try {
+      const verdict = await testServer(srv.id);
+      setTestResult({ id: srv.id, verdict });
+    } catch (e) {
+      // An HTTP refusal (404/409) says the test never ran; a failed verdict is 200 and inline.
+      notify.error(`Test server “${srv.name}”`, e);
+    } finally {
+      setTesting((t) => {
+        const next = new Set(t);
         next.delete(srv.id);
         return next;
       });
@@ -127,6 +156,12 @@ export function ServersPage() {
           <TableBody>
             {list.map((srv) => {
               const busy = refreshing.has(srv.id);
+              const testBusy = testing.has(srv.id);
+              const verdict = testResult?.id === srv.id ? testResult.verdict : null;
+              // Only an offline server with a recorded failure explains itself; a healthy
+              // row (or one that never failed) keeps the badge alone.
+              const failure =
+                srv.status === "offline" && srv.lastErrorKind ? errorReason(srv.lastErrorKind, srv.lastErrorMessage) : null;
               return (
                 <TableRow key={srv.id}>
                   <TableCell>
@@ -143,6 +178,18 @@ export function ServersPage() {
                   </TableCell>
                   <TableCell>
                     <StatusBadge status={srv.status} />
+                    {failure && (
+                      <Caption1 as="p" className={c.muted} style={{ margin: "2px 0 0" }}>
+                        {srv.status} — {failure} ({fmtClock(srv.lastErrorAt)})
+                      </Caption1>
+                    )}
+                    {verdict && (
+                      <Caption1 as="p" className={c.muted} style={{ margin: "2px 0 0" }}>
+                        {verdict.ok
+                          ? `OK — ${fmtInt(verdict.toolCount)} tools (${verdict.latencyMs} ms)`
+                          : `Test failed — ${errorReason(verdict.kind, verdict.message) || "unknown error"}`}
+                      </Caption1>
+                    )}
                   </TableCell>
                   <TableCell className={c.num}>{fmtInt(srv.toolCount)}</TableCell>
                   <TableCell>{fmtTime(srv.lastDiscoveredAt)}</TableCell>
@@ -158,6 +205,9 @@ export function ServersPage() {
                     <span style={{ display: "flex", gap: 4 }}>
                       <Button size="small" icon={<ArrowSyncRegular />} disabled={busy} onClick={() => void doRefresh(srv)}>
                         {busy ? "Refreshing…" : "Refresh"}
+                      </Button>
+                      <Button size="small" disabled={testBusy} onClick={() => void doTest(srv)}>
+                        {testBusy ? "Testing…" : "Test"}
                       </Button>
                       <Button size="small" appearance="subtle" icon={<DeleteRegular />} aria-label={`Delete ${srv.name}`} onClick={() => setConfirmDelete(srv)} />
                     </span>

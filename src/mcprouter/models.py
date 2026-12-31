@@ -68,6 +68,12 @@ class MCPServerRecord(Base):
     server_version: Mapped[str | None] = mapped_column(String(64))
     last_discovered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     last_health_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Last discovery failure only (no history table): the curated ConnectorError
+    # kind/message (see mcpclient.errors — safe for API/UI) and when it happened.
+    # Cleared by the next successful sync.
+    last_error_kind: Mapped[str | None] = mapped_column(String(20))
+    last_error_message: Mapped[str | None] = mapped_column(Text)
+    last_error_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
     tools: Mapped[list[MCPToolRecord]] = relationship(

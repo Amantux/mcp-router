@@ -173,6 +173,7 @@ describe("MT-4 api/client exports", () => {
 const RESPONSE_CONTRACTS: { id: string; op: string; steps: string[] }[] = [
   { id: "page.envelope", op: "GET /api/v1/tools", steps: ["total"] },
   { id: "servers.toolCount", op: "GET /api/v1/servers", steps: ["[]", "toolCount"] },
+  { id: "servers.lastError", op: "GET /api/v1/servers", steps: ["[]", "lastErrorKind"] },
   { id: "tools.serverName", op: "GET /api/v1/tools/{tool_id}", steps: ["serverName"] },
   { id: "tools.available", op: "GET /api/v1/tools/{tool_id}", steps: ["available"] },
   { id: "tools.stats", op: "GET /api/v1/tools/{tool_id}", steps: ["stats", "callCount"] },

@@ -117,6 +117,7 @@ Request bodies are limited to 1 MiB (413). Validation errors are 422 with
 | `POST` | `/api/v1/servers` | ADMIN | Create Server |  |
 | `POST` | `/api/v1/servers/import` | ADMIN | Import Servers | Body: a Claude-Desktop-style ``{"mcpServers": {...}}`` document. |
 | `POST` | `/api/v1/servers/{server_id}/refresh` | ADMIN | Refresh Server |  |
+| `POST` | `/api/v1/servers/{server_id}/test` | ADMIN | Test Server Connection | One read-only connect attempt; the verdict is the payload, not the status. |
 | `DELETE` | `/api/v1/servers/{server_id}` | ADMIN | Remove Server |  |
 
 ## setup
@@ -155,4 +156,4 @@ Request bodies are limited to 1 MiB (413). Validation errors are 422 with
 | `POST` | `/api/v1/tools/{tool_id}/enable` | ADMIN | Enable Tool |  |
 | `POST` | `/api/v1/tools/{tool_id}/disable` | ADMIN | Disable Tool |  |
 
-63 routes.
+64 routes.
