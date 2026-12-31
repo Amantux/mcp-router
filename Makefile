@@ -10,7 +10,7 @@ COMPOSE_DEV := docker compose -f docker-compose.yml -f docker-compose.dev.yml
 SMOKE_PORT  ?= 8450
 SMOKE       := docker compose -p mcprsmoke
 
-.PHONY: help setup setup-check db-up check lint type docs-check test-fast test-full ui smoke docs-gen
+.PHONY: help setup setup-check db-up db-test check lint type docs-check test-fast test-full ui smoke docs-gen
 
 help:  ## list targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | sed 's/:.*## /\t/'
@@ -25,6 +25,9 @@ setup-check:
 db-up:  ## Postgres+pgvector on 127.0.0.1:5434 (dev override; test password unless POSTGRES_PASSWORD is set)
 	POSTGRES_PASSWORD=$${POSTGRES_PASSWORD:-mcprouter} $(COMPOSE_DEV) up -d --wait db
 
+db-test:  ## make the tests' database reachable, idempotently (compose if docker, else embedded PostgreSQL)
+	bash scripts/test-db.sh
+
 lint: setup-check  ## ruff check + format check + lockfile check
 	$(BIN)/ruff check .
 	$(BIN)/ruff format --check .
@@ -33,10 +36,10 @@ lint: setup-check  ## ruff check + format check + lockfile check
 type: setup-check  ## mypy: src+bench strict, tests+testbed <= mypy-baseline.txt
 	$(PY) .github/scripts/mypy_baseline.py
 
-test-fast: setup-check  ## the CI unit lane (needs db-up): no e2e/slow/scale, parallel
+test-fast: setup-check db-test  ## the CI unit lane (starts the database): no e2e/slow/scale, parallel
 	MCPR_REQUIRE_DB=1 MCPR_ENFORCE_ROUTE_COVERAGE=1 $(BIN)/pytest tests/ -q -n auto -m "not e2e and not slow and not scale"
 
-test-full: setup-check  ## everything incl. e2e + scale; slow ones need MCPR_RUN_SLOW=1
+test-full: setup-check db-test  ## everything incl. e2e + scale; slow ones need MCPR_RUN_SLOW=1
 	MCPR_REQUIRE_DB=1 MCPR_ENFORCE_ROUTE_COVERAGE=1 $(BIN)/pytest tests/ -q -n auto --dist loadgroup
 
 docs-check: setup-check  ## every generated doc is current (gen_*.py --check)
