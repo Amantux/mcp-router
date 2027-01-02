@@ -3,15 +3,18 @@ curated-error and point-of-use URL validation guards."""
 
 from __future__ import annotations
 
+import json
+import logging
 import os
 import sys
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import anyio
 import pytest
 from mcp import MCPError
+from mcp.client.stdio import StdioServerParameters, get_default_environment, stdio_client
 from mcp.server import Server
 from mcp.server.mcpserver import MCPServer
 from mcp.types import ListToolsResult, PaginatedRequestParams, Tool
@@ -251,3 +254,249 @@ async def test_outer_cancel_during_connect_leaves_scopes_intact(tmp_path: Path) 
         await anyio.sleep(1)
     async with Connector(build_server(generate_fleet(1)[0])) as ok:
         assert (await ok.initialize()).name == "github"
+
+
+# --------------------------------------------------- stdio child environment
+# Pinned-SDK fact (mcp 2.3.0, verified by the probe test below): a non-None
+# ``env`` is MERGED over ``get_default_environment()`` (HOME, LOGNAME, PATH,
+# SHELL, TERM, USER); it does not replace the child environment, and
+# ``env=None`` also yields only that SDK allowlist — never the router's full
+# environment. The router still passes an explicit minimal base and never
+# None, so the child env does not depend on SDK defaults.
+_ROUTER_SECRETS = {
+    "MCPR_ADMIN_TOKEN": "sentinel-admin-token-DO-NOT-LEAK",
+    "MCPR_SECRETS_KEY": "sentinel-envelope-key-DO-NOT-LEAK",
+    "MCPR_AGENT_KEYS": "agent:sentinel-agent-key-DO-NOT-LEAK",
+    # DSN-shaped canary with no user:password pair: nothing parses this value,
+    # the child env must carry neither the ``MCPR_`` key nor the canary text.
+    "MCPR_DATABASE_URL": "postgresql://router@db.example.invalid:5432/mcprouter-DO-NOT-LEAK",
+}
+_UNRELATED_ROUTER_VAR = ("ROUTER_ONLY_SETTING", "sentinel-router-only")
+
+_ENV_DUMP_SCRIPT = """\
+import json, os, sys
+open(sys.argv[1], "w").write(json.dumps(dict(os.environ)))
+sys.stdin.read()
+"""
+
+_ENV_SERVER_SCRIPT = """\
+import json, os, sys
+from pathlib import Path
+
+Path(sys.argv[1]).write_text(json.dumps(dict(os.environ)))
+
+from mcp.server.mcpserver import MCPServer
+
+srv = MCPServer("envdump", version="1")
+
+
+@srv.tool(name="ping", description="ping")
+def ping() -> str:
+    return "pong"
+
+
+srv.run("stdio")
+"""
+
+
+def _plant_router_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name, value in _ROUTER_SECRETS.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setenv(*_UNRELATED_ROUTER_VAR)
+
+
+def _assert_no_router_secrets(seen: dict[str, str]) -> None:
+    assert not [k for k in seen if k.startswith("MCPR_")]
+    assert _UNRELATED_ROUTER_VAR[0] not in seen
+    assert "DO-NOT-LEAK" not in "\n".join(seen.values())
+
+
+def _expected_child_env(*layers: dict[str, str]) -> dict[str, str]:
+    """SDK default allowlist + the router's explicit base + credentials."""
+    expected = {**get_default_environment(), **connector_mod._minimal_child_env()}
+    for layer in layers:
+        expected.update(layer)
+    return expected
+
+
+def _assert_child_env_is_exact(seen: dict[str, str], *layers: dict[str, str]) -> None:
+    """Everything the router controls must match exactly; the only tolerated
+    extra is LC_CTYPE, which CPython may add when it coerces the C locale at
+    startup (the interpreter, not the router or the SDK)."""
+    expected = _expected_child_env(*layers)
+    assert {k: seen[k] for k in expected} == expected
+    assert set(seen) - set(expected) <= {"LC_CTYPE"}
+
+
+async def test_stdio_client_env_is_merged_over_sdk_defaults(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Record the pinned SDK's spawn-env semantics; the fix depends on this.
+
+    ``stdio_client`` spawns with ``get_default_environment() | (server.env or {})``.
+    A non-None env is MERGED over the SDK's fixed allowlist (HOME, LOGNAME,
+    PATH, SHELL, TERM, USER), not substituted for the child's whole
+    environment; ``env=None`` also yields only that allowlist, not the
+    router's full environment. Verified against mcp 2.3.0.
+
+    (CPython's C-locale coercion may add LC_CTYPE to its own environ; that is
+    the interpreter, not the SDK, so it is excluded from the exact checks.)
+    """
+    monkeypatch.setenv("ROUTER_ENV_SENTINEL", "must-not-reach-child")
+    script = tmp_path / "dump_env.py"
+    script.write_text(_ENV_DUMP_SCRIPT)
+    probe = {"PATH": os.environ.get("PATH", ""), "MCPR_PROBE": "1"}
+
+    async def dump_child_env(name: str, env: dict[str, str] | None) -> dict[str, str]:
+        dump = tmp_path / f"{name}.json"
+        params = StdioServerParameters(
+            command=sys.executable, args=[str(script), str(dump)], env=env
+        )
+        with open(os.devnull, "w") as errlog:
+            async with stdio_client(params, errlog=errlog):
+                with anyio.fail_after(10):
+                    while not dump.exists():
+                        await anyio.sleep(0.02)
+        data: dict[str, str] = json.loads(dump.read_text())
+        return data
+
+    merged = await dump_child_env("custom", probe)
+    expected = {**get_default_environment(), **probe}
+    assert {k: merged[k] for k in expected} == expected  # merge, not replace
+    assert set(merged) - set(expected) <= {"LC_CTYPE"}
+    assert "ROUTER_ENV_SENTINEL" not in merged
+
+    none_env = await dump_child_env("none", None)
+    assert {k: none_env[k] for k in get_default_environment()} == get_default_environment()
+    assert set(none_env) - set(get_default_environment()) <= {"LC_CTYPE"}
+    assert "ROUTER_ENV_SENTINEL" not in none_env  # not the router's full environ
+    assert "MCPR_PROBE" not in none_env
+
+
+async def test_stdio_child_env_without_credentials_has_no_router_secrets(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """An empty stored env still spawns with the explicit base env (plus the
+    PYTHONPATH the registering side must supply so the child can import its
+    SDK), never None, and the child cannot see MCPR_* values or unrelated
+    router vars."""
+    _plant_router_env(monkeypatch)
+    monkeypatch.setenv("HTTP_PROXY", "http://router-only.invalid:3128")
+    script = tmp_path / "env_server.py"
+    script.write_text(_ENV_SERVER_SCRIPT)
+    dump = tmp_path / "child_env.json"
+    target = ServerTarget(
+        transport="stdio", command=(sys.executable, str(script), str(dump)), env=stdio_env()
+    )
+
+    async with Connector(target, connect_timeout_s=30) as c:
+        assert (await c.initialize()).name == "envdump"
+
+    seen = json.loads(dump.read_text())
+    _assert_child_env_is_exact(seen, stdio_env())
+    _assert_no_router_secrets(seen)
+    assert "HTTP_PROXY" not in seen  # off by default: no env_allowlist granted
+
+
+async def test_stdio_child_env_with_credentials_is_base_plus_credentials(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A server with stored credentials sees exactly the minimal base (plus
+    the registering side's PYTHONPATH) and those credentials — no
+    MCPR_ADMIN_TOKEN, DSN password or MCPR_SECRETS_KEY."""
+    _plant_router_env(monkeypatch)
+    script = tmp_path / "env_server.py"
+    script.write_text(_ENV_SERVER_SCRIPT)
+    dump = tmp_path / "child_env.json"
+    creds = {"SLACK_TOKEN": "stored-credential-visible-to-child"}
+    env = {**stdio_env(), **creds}
+    target = ServerTarget(
+        transport="stdio", command=(sys.executable, str(script), str(dump)), env=env
+    )
+
+    async with Connector(target, connect_timeout_s=30) as c:
+        assert (await c.initialize()).name == "envdump"
+
+    seen = json.loads(dump.read_text())
+    _assert_child_env_is_exact(seen, env)
+    assert seen["SLACK_TOKEN"] == creds["SLACK_TOKEN"]
+    _assert_no_router_secrets(seen)
+
+
+async def test_stdio_child_env_env_allowlist_grants_exact_named_router_var(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """``env_allowlist`` copies only the named router variable (here
+    HTTP_PROXY) and logs the NAME, never its value."""
+    _plant_router_env(monkeypatch)
+    proxy = "http://proxy.invalid:3128"
+    monkeypatch.setenv("HTTP_PROXY", proxy)
+    caplog.set_level(logging.INFO, logger=connector_mod.log.name)
+    script = tmp_path / "env_server.py"
+    script.write_text(_ENV_SERVER_SCRIPT)
+    dump = tmp_path / "child_env.json"
+    target = ServerTarget(
+        transport="stdio",
+        command=(sys.executable, str(script), str(dump)),
+        env=stdio_env(),
+        env_allowlist=("HTTP_PROXY",),
+    )
+
+    async with Connector(target, connect_timeout_s=30) as c:
+        assert (await c.initialize()).name == "envdump"
+
+    seen = json.loads(dump.read_text())
+    _assert_child_env_is_exact(seen, stdio_env(), {"HTTP_PROXY": proxy})
+    assert seen["HTTP_PROXY"] == proxy
+    _assert_no_router_secrets(seen)  # the allowlist grants exactly one name
+    assert "HTTP_PROXY" in caplog.text
+    assert proxy not in caplog.text
+
+
+async def test_stdio_child_env_env_allowlist_absent_var_is_not_passed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A declared name that is unset on the router adds nothing to the child."""
+    monkeypatch.delenv("HTTP_PROXY", raising=False)
+    script = tmp_path / "env_server.py"
+    script.write_text(_ENV_SERVER_SCRIPT)
+    dump = tmp_path / "child_env.json"
+    target = ServerTarget(
+        transport="stdio",
+        command=(sys.executable, str(script), str(dump)),
+        env=stdio_env(),
+        env_allowlist=("HTTP_PROXY",),
+    )
+
+    async with Connector(target, connect_timeout_s=30) as c:
+        assert (await c.initialize()).name == "envdump"
+
+    seen = json.loads(dump.read_text())
+    _assert_child_env_is_exact(seen, stdio_env())
+    assert "HTTP_PROXY" not in seen
+
+
+@pytest.mark.parametrize(
+    ("entry", "fragment"),
+    [
+        ("HTTP_*", "wildcards"),
+        ("HTTP?PROXY", "wildcards"),
+        ("AWS_[A-Z]", "wildcards"),
+        ("MCPR_ADMIN_TOKEN", "MCPR_"),
+        ("MCPR_SECRETS_KEY", "MCPR_"),
+    ],
+)
+def test_env_allowlist_rejects_wildcards_and_router_namespace(entry: str, fragment: str) -> None:
+    target = ServerTarget(transport="stdio", command=("x",), env_allowlist=(entry,))
+    with pytest.raises(InvalidTargetError) as ei:
+        Connector(target)
+    assert fragment in ei.value.message
+
+
+@pytest.mark.parametrize("entry", [7, None, "", "HAS-DASH", "A=B"])
+def test_env_allowlist_rejects_non_names(entry: object) -> None:
+    target = ServerTarget(
+        transport="stdio", command=("x",), env_allowlist=cast("tuple[str, ...]", (entry,))
+    )
+    with pytest.raises(InvalidTargetError):
+        Connector(target)

@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import logging
 import os
+from collections.abc import Iterable
 from contextlib import AbstractAsyncContextManager, AsyncExitStack
 from dataclasses import dataclass
 from typing import IO, Any, Self
@@ -55,6 +56,39 @@ CLOSE_TIMEOUT_S = 5.0  # a paginator that never ends must not hang discovery
 # MCP JSON-RPC codes we map to specific curated messages.
 _CONNECTION_CLOSED = -32000
 _METHOD_NOT_FOUND = -32601
+
+# Base environment for a spawned stdio server. Locale, temp-dir and TLS trust
+# settings are forwarded because servers may rely on them; nothing else is.
+_CHILD_ENV_PASSTHROUGH = (
+    "PATH",
+    "HOME",
+    "LANG",
+    "TMPDIR",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+    "REQUESTS_CA_BUNDLE",
+    "CURL_CA_BUNDLE",
+)
+
+
+def _minimal_child_env(env_allowlist: Iterable[str] = ()) -> dict[str, str]:
+    """The base environment for a spawned stdio server: no router secrets.
+
+    ``Connector._transport_cm`` overlays the server's stored credentials on
+    this dict. The pinned SDK (mcp 2.3.0) merges a non-None ``env`` over its
+    own fixed allowlist (HOME, LOGNAME, PATH, SHELL, TERM, USER), so a child
+    also sees those names — never an ``MCPR_*`` value, an agent key or the
+    database DSN. ``env_allowlist`` names (validated exact names; never
+    ``MCPR_*``) are the one deliberate exception, copied verbatim from the
+    router environment. Keep this the only environment read on the spawn path.
+    """
+    env = {
+        k: v for k, v in os.environ.items() if k in _CHILD_ENV_PASSTHROUGH or k.startswith("LC_")
+    }
+    for name in env_allowlist:
+        if name in os.environ:
+            env[name] = os.environ[name]
+    return env
 
 
 @dataclass(frozen=True)
@@ -162,8 +196,21 @@ class Connector:
             # Subprocess stderr is untrusted and may contain secrets: discard it
             # rather than forwarding it anywhere near an API response or log.
             self._errlog = open(os.devnull, "w")  # noqa: SIM115 — closed in close()
+            base = _minimal_child_env(t.env_allowlist)
+            granted = sorted(name for name in t.env_allowlist if name in base)
+            if granted:
+                # Names only: values may be secrets (a granted HTTP_PROXY can
+                # carry credentials).
+                log.info("stdio child env: granting router variables %s", ", ".join(granted))
             params = StdioServerParameters(
-                command=t.command[0], args=list(t.command[1:]), env=dict(t.env) or None, cwd=t.cwd
+                command=t.command[0],
+                args=list(t.command[1:]),
+                # Explicit minimal base: never env=None (which would make the
+                # router's semantics depend on the SDK's own defaults) and an
+                # empty t.env must still yield that base. Explicitly granted
+                # router vars sit between; stored credentials win on collision.
+                env={**base, **t.env},
+                cwd=t.cwd,
             )
             return stdio_client(params, errlog=self._errlog)
         assert t.endpoint is not None

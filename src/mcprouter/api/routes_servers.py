@@ -76,6 +76,7 @@ class ServerIn(_Wire):
         validation_alias=AliasChoices("command", "stdioCommand"),
     )
     env: dict[str, str] | None = None  # write-only credentials
+    env_allowlist: list[str] | None = None  # exact router var names for a stdio child
     enabled: bool = True
 
 
@@ -96,6 +97,7 @@ class ServerOut(_Wire):
     last_health_at: datetime | None
     tool_count: int
     env_names: list[str]
+    env_allowlist: list[str]
 
 
 class ImportSkip(_Wire):
@@ -150,6 +152,7 @@ def _views(session: Session, servers: list[MCPServerRecord]) -> list[ServerOut]:
             last_health_at=s.last_health_at,
             tool_count=counts.get(s.id, 0),
             env_names=names.get(s.id, []),
+            env_allowlist=list(s.env_allowlist or []),
         )
         for s in servers
     ]
@@ -210,6 +213,7 @@ def create_server(body: ServerIn, request: Request) -> ServerOut:
         endpoint=body.endpoint,
         command=tuple(body.command) if body.command else None,
         env=body.env or {},
+        env_allowlist=tuple(body.env_allowlist or ()),
         enabled=body.enabled,
     )
     try:

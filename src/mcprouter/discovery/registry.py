@@ -56,11 +56,17 @@ class ServerRegistration:
     endpoint: str | None = None
     command: tuple[str, ...] | None = None
     env: Mapping[str, str] = field(default_factory=dict, repr=False)  # credentials
+    # Exact router variable NAMES to copy into the stdio child (non-secret).
+    env_allowlist: tuple[str, ...] = ()
     enabled: bool = True
 
     def target(self) -> ServerTarget:
         return ServerTarget(
-            transport=self.transport, endpoint=self.endpoint, command=self.command, env=self.env
+            transport=self.transport,
+            endpoint=self.endpoint,
+            command=self.command,
+            env=self.env,
+            env_allowlist=self.env_allowlist,
         )
 
 
@@ -74,8 +80,10 @@ def validate_registration(reg: ServerRegistration) -> ServerRegistration:
         raise InvalidRegistrationError("transport must be one of: " + ", ".join(TRANSPORTS))
     if reg.transport == "stdio" and reg.endpoint:
         raise InvalidRegistrationError("stdio servers take a command, not an endpoint")
-    if reg.transport != "stdio" and (reg.command or reg.env):
-        raise InvalidRegistrationError("HTTP servers take an endpoint, not a command or env")
+    if reg.transport != "stdio" and (reg.command or reg.env or reg.env_allowlist):
+        raise InvalidRegistrationError(
+            "HTTP servers take an endpoint, not a command, env or env allowlist"
+        )
     try:
         reg.target().validated()
     except InvalidTargetError as exc:
@@ -90,6 +98,7 @@ def _renamed(reg: ServerRegistration, name: str) -> ServerRegistration:
         endpoint=reg.endpoint,
         command=reg.command,
         env=reg.env,
+        env_allowlist=reg.env_allowlist,
         enabled=reg.enabled,
     )
 
@@ -105,6 +114,7 @@ def register_server(session: Session, reg: ServerRegistration) -> MCPServerRecor
         transport=reg.transport,
         endpoint=reg.endpoint,
         stdio_command=list(reg.command) if reg.command else None,
+        env_allowlist=list(reg.env_allowlist),
         enabled=reg.enabled,
         status="unknown",
     )
@@ -139,6 +149,7 @@ def target_for(session: Session, server: MCPServerRecord) -> ServerTarget:
         endpoint=server.endpoint,
         command=tuple(server.stdio_command) if server.stdio_command else None,
         env=get_env(session, server.id),
+        env_allowlist=tuple(server.env_allowlist or ()),
     )
 
 

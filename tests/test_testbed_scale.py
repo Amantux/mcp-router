@@ -16,7 +16,7 @@ import time
 
 from sqlalchemy.orm import Session, sessionmaker
 from testbed.fleet import generate_fleet
-from testbed.harness import REPO_ROOT, http_fleet
+from testbed.harness import REPO_ROOT, child_pythonpath, http_fleet
 from testbed.seed import available_tools, discover, register_fleet
 
 from mcprouter.discovery import SyncReport
@@ -57,7 +57,7 @@ def test_seed_cli_inproc(db: SF) -> None:
     out = subprocess.run(
         [sys.executable, "-m", "testbed.seed", "--servers", "20", "--tools", "200"],
         cwd=REPO_ROOT,
-        env={**os.environ, "MCPR_DATABASE_URL": TEST_DB_URL, "PYTHONPATH": str(REPO_ROOT)},
+        env={**os.environ, "MCPR_DATABASE_URL": TEST_DB_URL, "PYTHONPATH": child_pythonpath()},
         capture_output=True,
         text=True,
         timeout=120,

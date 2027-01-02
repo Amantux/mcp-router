@@ -71,6 +71,7 @@ def test_create_and_list_wire_shape(client: TestClient, fleet: InprocFleet) -> N
         "lastHealthAt",
         "toolCount",
         "envNames",
+        "envAllowlist",
     }
     assert body["status"] == "unknown" and body["toolCount"] == 0
     listed = client.get("/api/v1/servers").json()
@@ -93,6 +94,30 @@ def test_env_is_write_only(client: TestClient) -> None:
     assert r.json()["envNames"] == ["GITHUB_TOKEN"]
     assert SECRET not in r.text
     assert SECRET not in client.get("/api/v1/servers").text
+
+
+def test_env_allowlist_round_trips_and_is_validated_at_registration(
+    client: TestClient,
+) -> None:
+    payload = {
+        "name": "proxy",
+        "transport": "stdio",
+        "command": ["npx", "proxy-mcp"],
+        "envAllowlist": ["HTTP_PROXY"],
+    }
+    r = client.post("/api/v1/servers", json=payload)
+    assert r.status_code == 201, r.text
+    assert r.json()["envAllowlist"] == ["HTTP_PROXY"]
+    assert client.get(f"/api/v1/servers/{r.json()['id']}").json()["envAllowlist"] == ["HTTP_PROXY"]
+
+    for name, entry, fragment in [
+        ("wild", "HTTP_*", "wildcards"),
+        ("router", "MCPR_ADMIN_TOKEN", "MCPR_"),
+    ]:
+        bad = {**payload, "name": name, "envAllowlist": [entry]}
+        resp = client.post("/api/v1/servers", json=bad)
+        assert resp.status_code == 400
+        assert fragment in resp.json()["detail"]
 
 
 @pytest.mark.parametrize(

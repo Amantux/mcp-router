@@ -15,7 +15,7 @@ from mcprouter.mcpclient.errors import (
     ServerUnreachableError,
     SpawnFailedError,
 )
-from mcprouter.mcpclient.targets import ServerTarget, validate_http_url
+from mcprouter.mcpclient.targets import ServerTarget, validate_env_allowlist, validate_http_url
 
 __all__ = [
     "Connector",
@@ -30,5 +30,6 @@ __all__ = [
     "SpawnFailedError",
     "ToolCallResult",
     "ToolDescriptor",
+    "validate_env_allowlist",
     "validate_http_url",
 ]

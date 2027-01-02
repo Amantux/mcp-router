@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 from mcprouter.api.static import mount_ui
 from mcprouter.gateway.server import gateway_transport_security
 from mcprouter.settings import _host_list
+from tests.conftest import requires_db
 from tests.support.edge_app import AUTH, edge_client
 
 
@@ -91,6 +92,7 @@ def test_not_built_page(tmp_path: Path) -> None:
     assert r.status_code == 200 and "npm run build" in r.text
 
 
+@requires_db
 def test_full_app_api_and_mcp_unaffected(dist: Path) -> None:
     with edge_client(ui_dist=str(dist)) as (_app, c):
         assert c.get("/healthz").json() == {"status": "ok"}
@@ -122,6 +124,7 @@ def _mcp_status(host: str, allowed: tuple[str, ...]) -> int:
         return r.status_code
 
 
+@requires_db
 def test_allowed_host_vs_refused() -> None:
     # Refused by default (DNS-rebinding protection) ...
     assert _mcp_status("router.lan:8400", ()) == 421
@@ -133,6 +136,7 @@ def test_allowed_host_vs_refused() -> None:
     assert _mcp_status("other.lan", ("router.lan",)) == 421
 
 
+@requires_db
 def test_portless_origin_accepted_unlisted_refused() -> None:
     def status(origin: str) -> int:
         with edge_client(allowed_hosts=("router.lan",)) as (_app, c):

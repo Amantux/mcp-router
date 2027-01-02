@@ -7,7 +7,9 @@
 discoveries to simulate a server adding/removing/changing tools.
 
 Note: the subprocess inherits only the SDK's default environment, so the
-registering side must pass ``PYTHONPATH=<repo root>`` in the server's env.
+registering side must pass a ``PYTHONPATH`` that includes the repo root —
+``testbed.harness.child_pythonpath`` builds it, keeping the parent's own
+entries so out-of-tree dependencies resolve for the child too.
 """
 
 from __future__ import annotations

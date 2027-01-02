@@ -6225,6 +6225,20 @@
             ],
             "title": "Env"
           },
+          "envAllowlist": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Envallowlist"
+          },
           "enabled": {
             "type": "boolean",
             "title": "Enabled",
@@ -6317,6 +6331,13 @@
             },
             "type": "array",
             "title": "Envnames"
+          },
+          "envAllowlist": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Envallowlist"
           }
         },
         "type": "object",
@@ -6331,7 +6352,8 @@
           "lastDiscoveredAt",
           "lastHealthAt",
           "toolCount",
-          "envNames"
+          "envNames",
+          "envAllowlist"
         ],
         "title": "ServerOut"
       },
