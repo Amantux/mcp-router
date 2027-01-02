@@ -6,7 +6,11 @@ import { useEffect, useRef } from "react";
  */
 export function useVisiblePolling(fn: () => void, ms = 12_000): void {
   const fnRef = useRef(fn);
-  fnRef.current = fn;
+  // Latest-ref pattern: assign after commit, never during render
+  // (react-hooks/refs).
+  useEffect(() => {
+    fnRef.current = fn;
+  });
   useEffect(() => {
     let id: number | undefined;
     const start = () => {

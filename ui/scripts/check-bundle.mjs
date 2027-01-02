@@ -10,8 +10,12 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 /** Chunk name prefix -> max bytes. `index` is the first-paint entry chunk. */
 export const BUDGETS = {
   index: 135 * 1024,
-  fluent: 720 * 1024,
-  react: 100 * 1024,
+  // Vite 8 (rolldown) keeps the whole react vendor group (react, react-dom,
+  // react-router) in one chunk, so its budget covers what the old bundler
+  // split across chunks; sizes measured on the bump branch are index 131.9,
+  // react 235.5 and fluent 596.4 KiB.
+  fluent: 610 * 1024,
+  react: 240 * 1024,
 };
 
 /** Returns one message per chunk over budget, plus one per budgeted chunk that is missing. */

@@ -309,9 +309,13 @@ export function LensPage({ debounceMs = 300 }: { debounceMs?: number }) {
   const routeRequestId = params.get("routeRequestId");
   const linkedAgent = params.get("agentId");
   const [agentId, setAgentId] = useState(linkedAgent ?? "");
-  useEffect(() => {
+  // react-hooks/set-state-in-effect: adjust from the previous URL value during
+  // render (React's documented "state from a prop" pattern) instead of an effect.
+  const [prevLinkedAgent, setPrevLinkedAgent] = useState(linkedAgent);
+  if (linkedAgent !== prevLinkedAgent) {
+    setPrevLinkedAgent(linkedAgent);
     if (linkedAgent) setAgentId(linkedAgent);
-  }, [linkedAgent]);
+  }
   const [query, setQuery] = useState("");
   const [maxTools, setMaxTools] = useState(DEFAULT_MAX_TOOLS);
   const [maxServers, setMaxServers] = useState(0); // 0 = don't request a server cap

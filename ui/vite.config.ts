@@ -25,16 +25,26 @@ export default defineConfig(({ mode }) => ({
   },
   preview: { port: 5180, strictPort: true },
   build: {
-    // Fluent v9 is one ~720 kB barrel chunk (~200 kB gzip); acceptable for a
+    // Fluent v9 is one ~600 kB barrel chunk (~155 kB gzip); acceptable for a
     // localhost admin tool. The enforced per-chunk budgets live in
     // scripts/check-bundle.mjs (`npm run check:bundle` after a build); this
     // warning sits at the fluent budget so a regression past it also warns here.
-    chunkSizeWarningLimit: 737, // kB (= the 720 KiB fluent budget)
-    rollupOptions: {
+    chunkSizeWarningLimit: 625, // kB (= the 610 KiB fluent budget)
+    rolldownOptions: {
       output: {
-        manualChunks: {
-          react: ["react", "react-dom", "react-router"],
-          fluent: ["@fluentui/react-components"],
+        // Vite 8 bundles with rolldown; the old rollupOptions/manualChunks object
+        // form is gone. Keep the react/fluent split with code-splitting groups.
+        codeSplitting: {
+          groups: [
+            {
+              name: "react",
+              test: /[\\/]node_modules[\\/](react|react-dom|react-router|scheduler|cookie|set-cookie-parser)[\\/]/,
+            },
+            {
+              name: "fluent",
+              test: /[\\/]node_modules[\\/](@fluentui|@griffel)[\\/]/,
+            },
+          ],
         },
       },
     },
