@@ -2,11 +2,16 @@ import { expect, vi } from "vitest";
 import type { ReactElement } from "react";
 import { render } from "@testing-library/react";
 import { FluentProvider, webLightTheme } from "@fluentui/react-components";
-import { MemoryRouter } from "react-router";
+import { MemoryRouter, parsePath } from "react-router";
 import { NotificationsProvider, NotificationStack } from "../components/Notifications";
 import { OPENAPI, requestProblems } from "./contract";
 
-export function renderWithProviders(ui: ReactElement, opts: { route?: string } = {}) {
+/**
+ * `route` mounts the tree under a MemoryRouter at that path; `state` is the router state
+ * that entry carries, so a test can exercise a page handoff (navigate(..., { state })).
+ * With neither option the tree renders bare, as before.
+ */
+export function renderWithProviders(ui: ReactElement, opts: { route?: string; state?: unknown } = {}) {
   const tree = (
     <FluentProvider theme={webLightTheme}>
       <NotificationsProvider>
@@ -15,7 +20,11 @@ export function renderWithProviders(ui: ReactElement, opts: { route?: string } =
       </NotificationsProvider>
     </FluentProvider>
   );
-  return render(opts.route !== undefined ? <MemoryRouter initialEntries={[opts.route]}>{tree}</MemoryRouter> : tree);
+  const { route, state } = opts;
+  // parsePath keeps a route's query string (?agentId=… deep links) on the entry.
+  return render(
+    route === undefined && state === undefined ? tree : <MemoryRouter initialEntries={[{ ...parsePath(route ?? "/"), state }]}>{tree}</MemoryRouter>,
+  );
 }
 
 export interface FetchCall {

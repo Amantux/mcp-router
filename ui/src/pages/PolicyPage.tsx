@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Badge,
   Button,
@@ -27,6 +27,7 @@ import {
   tokens,
 } from "@fluentui/react-components";
 import { AddRegular, CopyRegular, DeleteRegular, EditRegular, KeyResetRegular, ShieldKeyholeRegular } from "@fluentui/react-icons";
+import { useLocation, useNavigate } from "react-router";
 import { createPrincipal, createRule, deletePrincipal, deleteRule, listPrincipals, listRules, listServers, listSkillSources, rotatePrincipalKey, updatePrincipal, updateRule } from "../api/client";
 import { CEILINGS, DEFAULT_MAX_SKILLS, DEFAULT_MAX_TOOLS, type CreatedPrincipal, type OperationCeiling, type PolicyRule, type Principal } from "../api/types";
 import { ConfirmDialog, EmptyState, ErrorState, fmtInt, fmtTime, LoadingRow, PageHeader, useCommonStyles } from "../components/common";
@@ -415,10 +416,24 @@ export function KeyRevealDialog({ created, onClose }: { created: Pick<CreatedPri
   );
 }
 
+/**
+ * Router state the explainer hands to /policy: `prefill` seeds the add-rule form with the
+ * denied attempt's agent, server and tool; `editRuleId` opens an existing rule.
+ */
+type PolicyHandoff = {
+  prefill?: { agentId: string; serverId: string | null; toolName: string | null };
+  editRuleId?: string;
+};
+
 export function PolicyPage() {
   const s = useStyles();
   const c = useCommonStyles();
   const notify = useNotify();
+  const location = useLocation();
+  const navigate = useNavigate();
+  // Taken once at mount: the effect below consumes it, so it can never be applied twice.
+  const [handoff] = useState<PolicyHandoff | null>(() => (location.state as PolicyHandoff | null) ?? null);
+
   const principals = useLoader("Load agents", (sig) => listPrincipals(sig), []);
   const rules = useLoader("Load policy rules", (sig) => listRules(sig), []);
   const servers = useLoader("Load servers", (sig) => listServers(sig), []);
@@ -477,6 +492,34 @@ export function PolicyPage() {
   const [ruleApproval, setRuleApproval] = useState(false);
   const [ruleError, setRuleError] = useState<string>();
   const [rulePending, setRulePending] = useState(false);
+
+  // Seed the one add-rule form from the explainer's handoff, then drop the state so a
+  // reload or a later visit starts blank. Ceiling and approval stay at their defaults:
+  // the operator chooses the fix.
+  useEffect(() => {
+    if (!handoff) return;
+    if (handoff.prefill) {
+      setRuleAgent(handoff.prefill.agentId);
+      setRuleKind("tool");
+      setRuleServer(handoff.prefill.serverId ?? "");
+      setRuleTool(handoff.prefill.toolName ?? "");
+    }
+    navigate(location.pathname, { replace: true, state: null });
+    // Mount only: the handoff was captured once above and the entry is replaced here.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // The rule handoff waits for the rules to load; once opened, closing the dialog must
+  // not reopen it on the next refresh.
+  const editHandoffOpened = useRef(false);
+  useEffect(() => {
+    const id = handoff?.editRuleId;
+    if (!id || editHandoffOpened.current) return;
+    const rule = rules.data?.find((r) => r.id === id);
+    if (!rule) return;
+    editHandoffOpened.current = true;
+    setEditRule(rule);
+  }, [handoff, rules.data]);
 
   const addRule = async () => {
     if (!ruleAgent) {

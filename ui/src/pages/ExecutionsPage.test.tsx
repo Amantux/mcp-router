@@ -10,7 +10,7 @@ const ROW = {
   tool_id: "tool-123",
   tool_name: "create_invoice",
   server_name: "billing",
-  outcome: "success",
+  outcome: "ok",
   detail: "",
   latency_ms: 12,
   created_at: "2026-10-08T00:00:00Z",
@@ -18,10 +18,23 @@ const ROW = {
 };
 const SKILL_ROW = { ...ROW, id: "e2", tool_id: "skill:s9", tool_name: "pdf", route_request_id: "req-2" };
 const UNATTRIBUTED = { ...ROW, id: "e3", tool_name: "orphan_tool", route_request_id: null };
+// A skill activation recorded with no tool id: there is no tool rule to explain.
+const NO_TOOL = { ...ROW, id: "e4", tool_id: null, tool_name: null, route_request_id: null };
+
+/** Why this agent's call to create_invoice is allowed, as of now (routes_policy.PolicyExplainOut). */
+const EXPLAIN = {
+  agent_id: "billing-bot",
+  computed_at: "2026-10-08T12:00:00Z",
+  tool: { id: "tool-123", name: "create_invoice", server_id: "s1", server_name: "billing", operation: "write", effective_operation: "write" },
+  decision: { allow: true, requires_approval: false, reason: "allowed by a matching rule", rule_id: null },
+  notes: [],
+  rules: [],
+};
 
 function mock(feedbackStatus = 200) {
   return mockFetch({
-    "GET /api/v1/executions": () => ({ json: { items: [ROW, SKILL_ROW, UNATTRIBUTED], total: 3, limit: 50, offset: 0 } }),
+    "GET /api/v1/executions": () => ({ json: { items: [ROW, SKILL_ROW, UNATTRIBUTED, NO_TOOL], total: 4, limit: 50, offset: 0 } }),
+    "GET /api/v1/policy/explain": () => ({ json: EXPLAIN }),
     "POST /api/v1/route/req-1/feedback": () =>
       feedbackStatus === 200 ? { json: { recorded: 1, source: "human" } } : { status: feedbackStatus, json: { detail: "slow down" } },
     "POST /api/v1/route/req-2/feedback": () => ({ json: { recorded: 1, source: "human" } }),
@@ -82,5 +95,33 @@ describe("ExecutionsPage outcomes (HS-U-013)", () => {
       expect(within(select).getByRole("option", { name: label })).toBeTruthy();
     await userEvent.selectOptions(select, "unavailable");
     await waitFor(() => expect(callsTo(calls, "GET", "/api/v1/executions").at(-1)?.query.outcome).toBe("unavailable"));
+  });
+});
+
+describe("ExecutionsPage Why? (policy explain)", () => {
+  it("offers a labelled Why? on rows that have a tool, and none on a row without one", async () => {
+    mock();
+    renderWithProviders(<ExecutionsPage />, { route: "/executions" });
+    const table = await screen.findByRole("table", { name: "Executions" });
+    expect(within(table).getByRole("columnheader", { name: "Explain" })).toBeTruthy();
+
+    const toolRow = within(table).getByText("create_invoice").closest("tr") as HTMLElement;
+    expect(within(toolRow).getByRole("button", { name: "Why create_invoice was ok" })).toBeTruthy();
+    // The three tool-bearing rows get one; the row with no tool id (Helpful: this execution) gets none.
+    expect(within(table).getAllByRole("button", { name: /^Why / })).toHaveLength(3);
+    const noToolRow = within(table).getByRole("button", { name: "Helpful: this execution" }).closest("tr") as HTMLElement;
+    expect(within(noToolRow).queryByRole("button", { name: /^Why / })).toBeNull();
+  });
+
+  it("opens the explanation for that row's agent and tool, titled with the tool", async () => {
+    const { calls } = mock();
+    renderWithProviders(<ExecutionsPage />, { route: "/executions" });
+    await userEvent.click(await screen.findByRole("button", { name: "Why create_invoice was ok" }));
+
+    const dialog = within(await screen.findByRole("dialog"));
+    expect(dialog.getByText(/Why “create_invoice” was ok/)).toBeTruthy();
+    await waitFor(() =>
+      expect(callsTo(calls, "GET", "/api/v1/policy/explain").at(-1)?.query).toEqual({ agentId: "billing-bot", toolId: "tool-123" }),
+    );
   });
 });

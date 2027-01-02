@@ -59,18 +59,42 @@ def rule_kind(rule: PolicyRule) -> str:
     return rule.resource_kind or "tool"
 
 
+@dataclass(frozen=True)
+class RuleMatch:
+    """One field per matching dimension, so a caller can explain WHICH failed."""
+
+    kind: bool
+    agent: bool
+    server: bool
+    tool: bool
+
+
+def match_parts(
+    rule: PolicyRule, agent_id: str, server_id: str, tool_name: str, kind: str = "tool"
+) -> RuleMatch:
+    """Each dimension of `rule_matches`, evaluated on its own."""
+    return RuleMatch(
+        kind=rule_kind(rule) == kind,
+        agent=rule.agent_id == agent_id,
+        server=rule.server_id is None or rule.server_id == server_id,
+        tool=rule.tool_name is None or fnmatchcase(tool_name, rule.tool_name),
+    )
+
+
 def rule_matches(
     rule: PolicyRule, agent_id: str, server_id: str, tool_name: str, kind: str = "tool"
 ) -> bool:
     """Kind-separated: a tool rule never matches a skill and vice versa. For a
     skill, `server_id` is the skill SOURCE id and `tool_name` the skill name."""
-    if rule_kind(rule) != kind:
-        return False
-    if rule.agent_id != agent_id:
-        return False
-    if rule.server_id is not None and rule.server_id != server_id:
-        return False
-    return rule.tool_name is None or fnmatchcase(tool_name, rule.tool_name)
+    m = match_parts(rule, agent_id, server_id, tool_name, kind)
+    return m.kind and m.agent and m.server and m.tool
+
+
+def ceiling_covers(max_operation: str, operation: str | None) -> bool:
+    """Does a rule ceiling permit this operation? Unknown operations resolve
+    through `effective_operation` (execute); an unknown ceiling grants nothing."""
+    rank = OPERATION_RANK.get(max_operation)
+    return rank is not None and rank >= OPERATION_RANK[effective_operation(operation)]
 
 
 def evaluate(
@@ -113,16 +137,11 @@ def _decide(
     rules: Sequence[PolicyRule],
 ) -> Decision:
     op = effective_operation(operation)
-    needed = OPERATION_RANK[op]
     matched = [r for r in rules if rule_matches(r, principal.agent_id, container_id, name, kind)]
     if not matched:
         return Decision(False, False, "no matching policy rule")
 
-    permitting = [
-        r
-        for r in matched
-        if r.max_operation in OPERATION_RANK and OPERATION_RANK[r.max_operation] >= needed
-    ]
+    permitting = [r for r in matched if ceiling_covers(r.max_operation, operation)]
     if not permitting:
         return Decision(False, False, f"operation '{op}' exceeds policy ceiling")
 

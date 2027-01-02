@@ -54,6 +54,7 @@ import type {
   MCPTool,
   ModelsHealth,
   Page,
+  PolicyExplain,
   PolicyRule,
   Principal,
   RegisterServerRequest,
@@ -571,6 +572,11 @@ export function updateRule(id: string, patch: RulePatch): Promise<PolicyRule> {
 
 export async function deleteRule(id: string): Promise<void> {
   await request("DELETE", `${API_BASE}/policy-rules/${encodeURIComponent(id)}`);
+}
+
+/** GET /policy/explain: why this agent's call to this tool is allowed or denied, rule by rule. */
+export async function explainAccess(agentId: string, toolId: string, signal?: AbortSignal): Promise<PolicyExplain> {
+  return request("GET", `${API_BASE}/policy/explain`, { query: { agentId, toolId }, signal });
 }
 
 // -------------------------------------------------------------- identity

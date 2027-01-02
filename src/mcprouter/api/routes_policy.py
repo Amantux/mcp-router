@@ -31,11 +31,21 @@ from mcprouter.api.deps_auth import (
     require_admin,
     security_of,
 )
+from mcprouter.api.errors import curated_errors
 from mcprouter.auth import AGENT_ID_PATTERN
 from mcprouter.execution.manager import ApprovalError, ApprovalView
 from mcprouter.execution.redaction import scrub_log
 from mcprouter.generation import bump_policy
-from mcprouter.models import AgentPrincipal, MCPServerRecord, PolicyRule, SkillSourceRecord
+from mcprouter.models import (
+    AgentPrincipal,
+    MCPServerRecord,
+    PolicyRule,
+    SkillSourceRecord,
+    utcnow,
+)
+from mcprouter.policy import engine
+from mcprouter.policy.explain import AccessExplanation, RuleExplanation, explain_access
+from mcprouter.registry.catalog import get_tool_detail
 
 log = logging.getLogger(__name__)
 
@@ -115,6 +125,56 @@ class RulePatch(_Wire):
     tool_name: str | None = Field(default=None, min_length=1, max_length=200)
     max_operation: Operation | None = None
     requires_approval: bool | None = None
+
+
+class ExplainMatch(_Wire):
+    kind: bool
+    agent: bool
+    server: bool
+    tool: bool
+
+
+class ExplainVerdict(_Wire):
+    """What one rule ALONE would decide (subset of ExplainDecision)."""
+
+    allow: bool
+    requires_approval: bool
+    reason: str
+
+
+class ExplainDecision(ExplainVerdict):
+    rule_id: str | None  # the permitting rule that decided it, if any
+
+
+class ExplainTool(_Wire):
+    id: str
+    name: str
+    server_id: str
+    server_name: str
+    operation: str | None
+    effective_operation: str  # unknown escalates to execute (fail closed)
+
+
+class ExplainRule(_Wire):
+    id: str
+    resource_kind: str
+    server_id: str | None
+    tool_name: str | None
+    max_operation: str
+    requires_approval: bool
+    created_at: datetime
+    match: ExplainMatch
+    ceiling_covers: bool
+    verdict: ExplainVerdict
+
+
+class PolicyExplainOut(_Wire):
+    agent_id: str
+    tool: ExplainTool
+    decision: ExplainDecision
+    rules: list[ExplainRule]
+    computed_at: datetime
+    notes: list[str]
 
 
 class ApprovalOut(_Wire):
@@ -265,6 +325,14 @@ def _get_principal_row(s: Session, principal_id: str) -> AgentPrincipal:
     return p
 
 
+def _get_principal_by_agent_id(s: Session, agent_id: str) -> AgentPrincipal:
+    """The persisted principal named `agent_id` (the wire's agentId), not its row id."""
+    p = s.scalars(select(AgentPrincipal).where(AgentPrincipal.agent_id == agent_id)).one_or_none()
+    if p is None:
+        raise HTTPException(status_code=404, detail="principal not found")
+    return p
+
+
 @router.get("/principals/{principal_id}", response_model=PrincipalOut, dependencies=[Admin])
 def get_principal_by_id(principal_id: str, request: Request) -> PrincipalOut:
     with _session(request) as s:
@@ -403,6 +471,77 @@ def delete_rule(rule_id: str, request: Request) -> Response:
         s.commit()
         bump_policy()  # route cache (wave 2)
     return Response(status_code=204)
+
+
+# ------------------------------------------------------------------ explain
+def _explain_rule_out(x: RuleExplanation) -> ExplainRule:
+    r = x.rule
+    return ExplainRule(
+        id=r.id,
+        resource_kind=engine.rule_kind(r),
+        server_id=r.server_id,
+        tool_name=r.tool_name,
+        max_operation=r.max_operation,
+        requires_approval=r.requires_approval,
+        created_at=r.created_at,
+        match=ExplainMatch(
+            kind=x.match.kind, agent=x.match.agent, server=x.match.server, tool=x.match.tool
+        ),
+        ceiling_covers=x.ceiling_covers,
+        verdict=ExplainVerdict(
+            allow=x.verdict.allow,
+            requires_approval=x.verdict.requires_approval,
+            reason=x.verdict.reason,
+        ),
+    )
+
+
+@router.get("/policy/explain", response_model=PolicyExplainOut, dependencies=[Admin])
+def explain_policy(
+    request: Request,
+    agent_id: str = Query(alias="agentId"),
+    tool_id: str = Query(alias="toolId"),
+) -> PolicyExplainOut:
+    """Why this agent's call to this tool is allowed or denied, rule by rule."""
+    with _session(request) as s:
+        principal = _get_principal_by_agent_id(s, agent_id)
+        with curated_errors():
+            detail = get_tool_detail(s, tool_id)
+        tool = detail.tool
+        server = s.get(MCPServerRecord, tool.server_id)
+        if server is None:  # defensive: the FK cascade makes this unreachable
+            raise HTTPException(status_code=404, detail="Tool not found.")
+        # A skill rule can never match a tool: it would only add noise.
+        rules = [
+            r
+            for r in s.scalars(
+                select(PolicyRule)
+                .where(PolicyRule.agent_id == agent_id)
+                .order_by(PolicyRule.created_at, PolicyRule.id)
+            ).all()
+            if engine.rule_kind(r) == "tool"
+        ]
+        result: AccessExplanation = explain_access(principal, server, tool, rules)
+        return PolicyExplainOut(
+            agent_id=agent_id,
+            tool=ExplainTool(
+                id=tool.id,
+                name=tool.name,
+                server_id=tool.server_id,
+                server_name=detail.server_name,
+                operation=tool.operation,
+                effective_operation=engine.effective_operation(tool.operation),
+            ),
+            decision=ExplainDecision(
+                allow=result.decision.allow,
+                requires_approval=result.decision.requires_approval,
+                reason=result.decision.reason,
+                rule_id=result.decision.rule_id,
+            ),
+            rules=[_explain_rule_out(x) for x in result.rules],
+            computed_at=utcnow(),
+            notes=list(result.notes),
+        )
 
 
 # --------------------------------------------------------------- approvals
