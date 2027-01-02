@@ -323,6 +323,39 @@ export interface RulePatch {
   requiresApproval?: boolean;
 }
 
+/** The preview body is tagged by `mode`; each variant describes one rule write. */
+export type RulePreviewRequest =
+  | { mode: "create"; rule: CreateRuleRequest }
+  | { mode: "patch"; ruleId: string; patch: RulePatch }
+  | { mode: "delete"; ruleId: string };
+
+export interface RulePreviewAgent {
+  agentId: string;
+  name: string;
+  enabled: boolean;
+  current: number;
+  added: number;
+  removed: number;
+  addedSample: string[];
+  removedSample: string[];
+  approvalAdded: number;
+  approvalRemoved: number;
+  /** Only true for an enabled agent that ends with no permitted tool. */
+  // CONTRACT: leavesEmpty marks an enabled agent's last permitted tool going verified: meta.test.ts › policyPreview.leavesEmpty
+  leavesEmpty: boolean;
+}
+
+// CONTRACT: preview describes the affected agent's counts and sample labels verified: meta.test.ts › policyPreview.agent
+export interface RulePreview {
+  /** false = this rule kind is not measured (a skill rule); `note` says why. */
+  supported: boolean;
+  note: string | null;
+  /** The tool scan was capped, so the counts cover the first tools only. */
+  truncated: boolean;
+  /** null when `supported` is false. */
+  agent: RulePreviewAgent | null;
+}
+
 // -------------------------------------------------------------- execution
 /** execution/manager.py statuses (ExecutionResult.status). */
 export type ExecutionStatus =

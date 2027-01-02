@@ -18,6 +18,10 @@ Upgrade steps: [docs/upgrade.md](docs/upgrade.md).
   (`tests/support/db.py`; `MCPR_AUTOSTART_TEST_DB=0` opts out), so the suite no
   longer half-fails on a checkout with no database.
 
+- `POST /api/v1/policy-rules/preview` (admin): the advisory, read-only impact
+  of creating, patching or deleting one policy rule for its agent, decided by
+  the same matcher as the live evaluator and never an authorization input.
+
 ### Fixed
 
 - `uv.lock`: `filelock` at the patched 4.3.0 and `transformers` at 5.25.0, so
@@ -30,6 +34,15 @@ Upgrade steps: [docs/upgrade.md](docs/upgrade.md).
   clean). `transformers` 5.25.0 drags the rest of the `[inference]` stack:
   `huggingface-hub` 2.8.0, `sentence-transformers` 6.3.0, `tokenizers` 0.23.3,
   `hf-xet` 1.8.2, plus the new transitive `kernels` and `tomlkit`.
+
+- `ui/package.json` and the UI lock: `vite` at the patched 7.3.8 (critical,
+  GHSA-p4f5-76q4-ffq7: the network-exposed dev server permitted remote code
+  execution), plus the `npm audit fix` re-resolve of the transitives
+  (`parse5` 8.1.1 for GHSA-wp8c-jm64-5g84, `js-yaml` 4.3.3 for
+  GHSA-2xrw-5p2q-h55j, `semver` 6.3.2, `minimatch` 11.0.31,
+  `brace-expansion` 5.1.6), so `npm audit --audit-level=high` is clean again
+  (the npm-deps check). `react-router` needed no change: 7.18.5 from #54 is
+  already past the flagged range.
 
 ## [0.6.0] - 2026-10-09
 

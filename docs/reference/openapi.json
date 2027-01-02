@@ -1573,6 +1573,67 @@
         }
       }
     },
+    "/api/v1/policy-rules/preview": {
+      "post": {
+        "tags": [
+          "policy"
+        ],
+        "summary": "Preview Rule",
+        "description": "What a create/patch/delete of one rule would allow or remove for its\nagent. Advisory and read-only: nothing is committed, added or bumped, and\nthe live evaluator stays the only authorization input.",
+        "operationId": "preview_rule_api_v1_policy_rules_preview_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/PreviewCreateIn"
+                  },
+                  {
+                    "$ref": "#/components/schemas/PreviewPatchIn"
+                  },
+                  {
+                    "$ref": "#/components/schemas/PreviewDeleteIn"
+                  }
+                ],
+                "title": "Body",
+                "discriminator": {
+                  "propertyName": "mode",
+                  "mapping": {
+                    "create": "#/components/schemas/PreviewCreateIn",
+                    "patch": "#/components/schemas/PreviewPatchIn",
+                    "delete": "#/components/schemas/PreviewDeleteIn"
+                  }
+                }
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PreviewOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/approvals": {
       "get": {
         "tags": [
@@ -5288,6 +5349,176 @@
           "reason"
         ],
         "title": "PolicyFilteredOut"
+      },
+      "PreviewAgentOut": {
+        "properties": {
+          "agentId": {
+            "type": "string",
+            "title": "Agentid"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled"
+          },
+          "current": {
+            "type": "integer",
+            "title": "Current"
+          },
+          "added": {
+            "type": "integer",
+            "title": "Added"
+          },
+          "removed": {
+            "type": "integer",
+            "title": "Removed"
+          },
+          "addedSample": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Addedsample"
+          },
+          "removedSample": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Removedsample"
+          },
+          "approvalAdded": {
+            "type": "integer",
+            "title": "Approvaladded"
+          },
+          "approvalRemoved": {
+            "type": "integer",
+            "title": "Approvalremoved"
+          },
+          "leavesEmpty": {
+            "type": "boolean",
+            "title": "Leavesempty"
+          }
+        },
+        "type": "object",
+        "required": [
+          "agentId",
+          "name",
+          "enabled",
+          "current",
+          "added",
+          "removed",
+          "addedSample",
+          "removedSample",
+          "approvalAdded",
+          "approvalRemoved",
+          "leavesEmpty"
+        ],
+        "title": "PreviewAgentOut"
+      },
+      "PreviewCreateIn": {
+        "properties": {
+          "mode": {
+            "type": "string",
+            "const": "create",
+            "title": "Mode"
+          },
+          "rule": {
+            "$ref": "#/components/schemas/RuleIn"
+          }
+        },
+        "type": "object",
+        "required": [
+          "mode",
+          "rule"
+        ],
+        "title": "PreviewCreateIn"
+      },
+      "PreviewDeleteIn": {
+        "properties": {
+          "mode": {
+            "type": "string",
+            "const": "delete",
+            "title": "Mode"
+          },
+          "ruleId": {
+            "type": "string",
+            "title": "Ruleid"
+          }
+        },
+        "type": "object",
+        "required": [
+          "mode",
+          "ruleId"
+        ],
+        "title": "PreviewDeleteIn"
+      },
+      "PreviewOut": {
+        "properties": {
+          "supported": {
+            "type": "boolean",
+            "title": "Supported"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
+          },
+          "truncated": {
+            "type": "boolean",
+            "title": "Truncated"
+          },
+          "agent": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PreviewAgentOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "supported",
+          "note",
+          "truncated",
+          "agent"
+        ],
+        "title": "PreviewOut"
+      },
+      "PreviewPatchIn": {
+        "properties": {
+          "mode": {
+            "type": "string",
+            "const": "patch",
+            "title": "Mode"
+          },
+          "ruleId": {
+            "type": "string",
+            "title": "Ruleid"
+          },
+          "patch": {
+            "$ref": "#/components/schemas/RulePatch"
+          }
+        },
+        "type": "object",
+        "required": [
+          "mode",
+          "ruleId",
+          "patch"
+        ],
+        "title": "PreviewPatchIn"
       },
       "PrincipalCreated": {
         "properties": {
