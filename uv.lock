@@ -1126,7 +1126,7 @@ requires-dist = [
     { name = "sqlalchemy", specifier = "==2.0.52" },
     { name = "structlog", specifier = "==26.1.0" },
     { name = "torch", marker = "extra == 'inference'", specifier = ">=2.4" },
-    { name = "transformers", marker = "extra == 'inference'", specifier = ">=4.48" },
+    { name = "transformers", marker = "extra == 'inference'", specifier = "==5.25.0" },
     { name = "types-jsonschema", marker = "extra == 'dev'", specifier = "==4.26.0.20261006" },
     { name = "types-pyyaml", marker = "extra == 'dev'", specifier = "==6.0.12.20260906" },
     { name = "types-requests", marker = "extra == 'dev'" },
