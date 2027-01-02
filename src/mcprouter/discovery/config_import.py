@@ -26,6 +26,7 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
+import mcprouter.logging as applog
 from mcprouter.discovery.logsafe import scrub
 from mcprouter.discovery.registry import (
     InvalidRegistrationError,
@@ -98,6 +99,10 @@ def _parse_entry(name: str, raw: Any) -> ServerRegistration:
             isinstance(k, str) and isinstance(v, str) for k, v in env.items()
         ):
             raise InvalidRegistrationError("env must map names to string values")
+        for value in env.values():
+            # Untrusted document, plaintext credentials: redact before the
+            # value can reach an ImportReport, a log line or the DB.
+            applog.secret_registry.register(value)
         return ServerRegistration(
             name=name,
             transport="stdio",

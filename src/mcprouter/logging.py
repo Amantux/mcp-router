@@ -7,8 +7,9 @@ uvicorn's loggers are routed through the same handler.
 
 Every record passes two processors before rendering:
 * redaction: configured secret VALUES (admin token, agent keys, decision/AOAI
-  API keys, the database password) are replaced by ``[REDACTED]`` anywhere in
-  the event, its fields or a rendered traceback;
+  API keys, the database password) plus any value registered at runtime with
+  ``secret_registry`` (e.g. a decrypted credential) are replaced by
+  ``[REDACTED]`` anywhere in the event, its fields or a rendered traceback;
 * scrubbing: CR/LF and other control characters (incl. ANSI escapes) are
   escaped, so a hostile value cannot forge log lines or drive a terminal.
   Traceback lines keep their newline but every continuation is indented.
@@ -21,6 +22,8 @@ from __future__ import annotations
 
 import logging
 import sys
+import threading
+from collections import OrderedDict
 from collections.abc import Iterable, MutableMapping
 from typing import Any, TextIO
 
@@ -32,6 +35,7 @@ from mcprouter.settings import Settings
 _HANDLER_MARK = "_mcpr_handler"
 _UVICORN_LOGGERS = ("uvicorn", "uvicorn.error", "uvicorn.access")
 _MIN_SECRET_LEN = 8  # shorter values would redact ordinary words
+_MAX_REGISTERED_SECRETS = 4096  # bound: redaction cost and memory per render
 REDACTED = "[REDACTED]"
 
 
@@ -65,6 +69,54 @@ def secret_values(settings: Settings) -> tuple[str, ...]:
     return tuple(sorted((s for s in found if len(s) >= _MIN_SECRET_LEN), key=len, reverse=True))
 
 
+class SecretRegistry:
+    """Plaintext secrets learned after startup that must never be logged.
+
+    Add-only: a retired secret stays redacted for the rest of the process.
+    Bounded (oldest insertion evicted past the cap) and thread-safe; ``register``
+    ignores values below `_MIN_SECRET_LEN` because replacing them would redact
+    ordinary words. ``snapshot`` is longest-first so a shorter secret can never
+    clobber a longer one during substring replacement.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._values: OrderedDict[str, None] = OrderedDict()
+        self._snapshot: tuple[str, ...] | None = None
+
+    def register(self, value: str) -> None:
+        if len(value) < _MIN_SECRET_LEN:
+            return
+        with self._lock:
+            if value in self._values:
+                return
+            self._values[value] = None
+            while len(self._values) > _MAX_REGISTERED_SECRETS:
+                self._values.popitem(last=False)
+            self._snapshot = None
+
+    def snapshot(self) -> tuple[str, ...]:
+        with self._lock:
+            if self._snapshot is None:
+                self._snapshot = tuple(sorted(self._values, key=len, reverse=True))
+            return self._snapshot
+
+
+secret_registry = SecretRegistry()
+
+
+def _redaction_secrets(static: tuple[str, ...], registry: SecretRegistry) -> tuple[str, ...]:
+    """Longest-first union of startup secrets and runtime-registered ones.
+
+    With an empty registry this returns `static` itself, so the scrubber's
+    behaviour is byte-identical to the pre-registry implementation.
+    """
+    runtime = registry.snapshot()
+    if not runtime:
+        return static
+    return tuple(sorted({*static, *runtime}, key=len, reverse=True))
+
+
 def scrub(text: str, secrets: Iterable[str] = (), *, multiline: bool = False) -> str:
     """Redact `secrets`, then neutralise CR/LF/control characters with the
     shared `execution.redaction.escape_controls` class. `multiline` (rendered
@@ -76,8 +128,11 @@ def scrub(text: str, secrets: Iterable[str] = (), *, multiline: bool = False) ->
     return escape_controls(text)
 
 
-def _make_scrubber(secrets: tuple[str, ...]) -> structlog.types.Processor:
+def _make_scrubber(static: tuple[str, ...], registry: SecretRegistry) -> structlog.types.Processor:
+    """Per-record scrubber over the fixed startup secrets plus the live registry."""
+
     def scrubber(_logger: Any, _name: str, event_dict: MutableMapping[str, Any]) -> dict[str, Any]:
+        secrets = _redaction_secrets(static, registry)
         out: dict[str, Any] = {}
         for key, value in event_dict.items():
             if key == "event" and not isinstance(value, str):
@@ -103,12 +158,13 @@ def configure_logging(settings: Settings) -> None:
         structlog.stdlib.add_logger_name,
         structlog.processors.TimeStamper(fmt="iso", utc=True),
     ]
+    startup_secrets = secret_values(settings)  # settings are fixed at runtime
     formatter = structlog.stdlib.ProcessorFormatter(
         foreign_pre_chain=pre_chain,
         processors=[
             structlog.stdlib.ProcessorFormatter.remove_processors_meta,
             structlog.processors.format_exc_info,
-            _make_scrubber(secret_values(settings)),
+            _make_scrubber(startup_secrets, secret_registry),
             renderer,
         ],
     )

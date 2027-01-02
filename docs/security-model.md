@@ -12,8 +12,11 @@ in the gateway workstream's report, and the tests are named after the rules.
 | Agent | `Authorization: Bearer <api key>` | `api/deps_auth.resolve_principal`, shared by REST and `/mcp` |
 | Admin | `Authorization: Bearer <MCPR_ADMIN_TOKEN>` | `api/deps_auth.check_admin` |
 
-- Keys are stored only as `sha256` hex (`AgentPrincipal.key_hash`). The
-  presented key is hashed and compared against **every** principal with
+- Keys are stored only as `sha256` hex (`AgentPrincipal.key_hash`). A plain
+  digest is the correct form: keys are machine-generated 256-bit random
+  tokens, never user-chosen, and every request looks its key up by that value,
+  so a salted or slow password KDF would break lookup without adding strength.
+  The presented key is hashed and compared against **every** principal with
   `hmac.compare_digest` and no early exit. **Exactly one** match is required.
   A key shared by two principals names no one.
 - A credential that is presented but invalid is **always 401**. It is never
